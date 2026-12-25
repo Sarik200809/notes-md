@@ -17,7 +17,7 @@ import net.minecraft.world.level.biome.Biome;
 
 public final class StringUtils {
 
-	public static final char[] FILTER_CHARS = new char[] { '\r', '\f' };
+	public static final char[] FILTER_CHARS = TextPreserve.FILTER_CHARS;
 	private static final Minecraft CLIENT = Minecraft.getInstance();
 	private static final Font FONT = CLIENT.font;
 
@@ -42,12 +42,7 @@ public final class StringUtils {
 	}
 
 	public static String filter(String s) {
-		String filtered = s.replace(String.valueOf('\t'), "    ");
-		for (char c : FILTER_CHARS) {
-			filtered = filtered.replace(String.valueOf(c), "");
-		}
-
-		return filtered;
+		return TextPreserve.filter(s);
 	}
 
 	public static String filterFileName(String s) {

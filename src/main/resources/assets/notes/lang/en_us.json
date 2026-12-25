@@ -8,6 +8,7 @@
     "notes.selectNote": "Select Note",
 
     "_comment": "BUTTONS",
+    "notes.back": "Back",
     "notes.biome": "Biome",
     "notes.chunk": "Chunk",
     "notes.coordinates": "Coordinates",
@@ -16,13 +17,18 @@
     "notes.edit": "Edit",
     "notes.global": "Global",
     "notes.insert": "Insert",
+    "notes.keepMine": "Keep mine",
     "notes.new": "New",
     "notes.off": "Off",
     "notes.on": "On",
     "notes.pin": "Pin",
     "notes.pinned": "Pinned",
+    "notes.preview": "Preview",
+    "notes.raw": "Raw",
+    "notes.reload": "Reload",
     "notes.save": "Save",
     "notes.select": "Select",
+    "notes.settings": "Settings",
     "notes.unpin": "Unpin",
     "notes.view": "View",
 
@@ -33,12 +39,70 @@
 
     "_comment": "CATEGORIES",
     "key.category.notes.keys": "Notes",
+    "key.category.notes_md.keys": "Notes MD",
 
     "_comment": "KEYBINDS",
     "key.openNotes": "Open Notes",
 
     "_comment": "STRINGS",
+    "notes.changedOnDisk": "Changed on disk",
     "notes.confirmDelete": "Delete this note?",
     "notes.lastModified": "Last Modified",
-    "notes.saveAs": "Will be saved as %s"
+    "notes.saveAs": "Will be saved as %s",
+
+    "_comment": "SETTINGS",
+    "notes.config.title": "Notes Settings",
+    "notes.config.section.general": "General",
+    "notes.config.section.vault": "Obsidian Vault",
+    "notes.config.section.markdown": "Markdown & Rendering",
+    "notes.config.section.hud": "Pinned HUD",
+
+    "notes.config.dateFormat": "Date Format",
+    "notes.config.useInGameEditor": "In-Game Editor",
+    "notes.config.useInGameViewer": "In-Game Viewer",
+    "notes.config.newNoteExtension": "New Note Extension",
+    "notes.config.wrapNote": "Wrap Notes",
+    "notes.config.watchFiles": "Watch Files",
+
+    "notes.config.vaultPath": "Vault Path",
+    "notes.config.attachmentsPath": "Attachments Path",
+
+    "notes.config.renderMarkdown": "Render Markdown",
+    "notes.config.markdownInPinnedNote": "Markdown in Pinned Note",
+    "notes.config.frontmatterDisplay": "Frontmatter Display",
+    "notes.config.renderImages": "Render Images",
+    "notes.config.imagesInPinnedNote": "Images in Pinned Note",
+    "notes.config.maxImageSize": "Max Image Size (px)",
+    "notes.config.imageCacheMB": "Image Cache (MB)",
+    "notes.config.renderMermaid": "Render Mermaid",
+    "notes.config.mermaidInPinnedNote": "Mermaid in Pinned Note",
+
+    "notes.config.pinnedNotePosition": "HUD Position",
+    "notes.config.pinnedWidthScale": "HUD Width Scale",
+    "notes.config.pinnedHeightScale": "HUD Height Scale",
+    "notes.config.pinnedNoteX": "HUD X Position",
+    "notes.config.pinnedNoteY": "HUD Y Position",
+    "notes.config.hudCustomPosition": "Custom HUD Position",
+
+    "notes.config.resetHud": "Reset HUD Position",
+    "notes.config.resetDefaults": "Reset Defaults",
+
+    "notes.config.frontmatter.hidden": "Hidden",
+    "notes.config.frontmatter.collapsed": "Collapsed",
+    "notes.config.frontmatter.expanded": "Expanded",
+
+    "notes.config.position.top_left": "Top Left",
+    "notes.config.position.top_right": "Top Right",
+    "notes.config.position.center_left": "Center Left",
+    "notes.config.position.center_right": "Center Right",
+    "notes.config.position.bottom_left": "Bottom Left",
+    "notes.config.position.bottom_right": "Bottom Right",
+
+    "notes.config.error.dateFormat": "Invalid date format (use a valid pattern, e.g. M/d/yy h:mm a)",
+    "notes.config.error.maxImageSize": "Max image size must be a whole number from 16 to 2048",
+    "notes.config.error.imageCacheMB": "Image cache must be a whole number from 1 to 512 MB",
+    "notes.config.error.pinnedWidthScale": "HUD width scale must be greater than 0 and at most 1.0",
+    "notes.config.error.pinnedHeightScale": "HUD height scale must be greater than 0 and at most 1.0",
+    "notes.config.error.pinnedNoteX": "HUD X position must be -1 or between 0.0 and 1.0",
+    "notes.config.error.pinnedNoteY": "HUD Y position must be -1 or between 0.0 and 1.0"
 }

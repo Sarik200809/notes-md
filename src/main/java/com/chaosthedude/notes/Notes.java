@@ -1,40 +1,334 @@
 package com.chaosthedude.notes;
 
-import com.mojang.blaze3d.platform.InputConstants;
-import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import java.io.File;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import com.chaosthedude.notes.config.NotesConfig;
+import com.chaosthedude.notes.gui.EditNoteScreen;
+import com.chaosthedude.notes.gui.PinnedNoteHud;
 import com.chaosthedude.notes.gui.SelectNoteScreen;
+import com.chaosthedude.notes.gui.ViewNoteScreen;
+import com.chaosthedude.notes.markdown.MdImages;
 import com.chaosthedude.notes.note.Note;
+import com.chaosthedude.notes.note.NoteIndex;
+import com.chaosthedude.notes.note.NotesWatcher;
+import com.chaosthedude.notes.note.Scope;
+import com.chaosthedude.notes.util.FileUtils;
+import com.mojang.blaze3d.platform.InputConstants;
 
 import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.resources.Identifier;
 
 public class Notes implements ClientModInitializer {
 
-	public static final String MODID = "notes";
+	public static final String MODID = "notes_md";
 
 	public static final Logger LOGGER = LogManager.getLogger(MODID);
 
 	public static Note pinnedNote;
 
 	private static KeyMapping openNotes;
+	private static NotesWatcher watcher;
+	private static String lastVaultPath = "";
+	private static long lastImageLoadGeneration = -1L;
 
 	@Override
 	public void onInitializeClient() {
 		NotesConfig.load();
-		
-		openNotes = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.openNotes", InputConstants.KEY_N, new KeyMapping.Category(Identifier.fromNamespaceAndPath(MODID, "keys"))));
-		
-		ClientTickEvents.END_CLIENT_TICK.register(client -> {
-		    while (openNotes.isDown()) {
-		    	client.gui.setScreen(new SelectNoteScreen(client.gui.screen()));
-		    }
+		lastVaultPath = NotesConfig.vaultPath;
+
+		openNotes = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+				"key.openNotes",
+				InputConstants.KEY_N,
+				new KeyMapping.Category(Identifier.fromNamespaceAndPath(MODID, "keys"))));
+
+		PinnedNoteHud.register();
+
+		watcher = new NotesWatcher(NotesWatcher.DEFAULT_DEBOUNCE_MS, LOGGER::warn);
+		watcher.setFallbackActivePathsSupplier(Notes::collectActiveWatchedPaths);
+
+		ClientLifecycleEvents.CLIENT_STARTED.register(client -> {
+			Note.rebuildIndexOnly();
+			syncWatcherState();
 		});
+
+		ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> client.execute(() -> {
+			Note.rebuildIndexOnly();
+			syncWatcherRoots();
+		}));
+
+		ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> client.execute(() -> {
+			if (pinnedNote != null && pinnedNote.getScope() != Scope.GLOBAL) {
+				pinnedNote = null;
+			}
+			Note.rebuildIndexOnly();
+			syncWatcherRoots();
+		}));
+
+		lastImageLoadGeneration = MdImages.INSTANCE.getLoadGeneration();
+		ClientTickEvents.END_CLIENT_TICK.register(client -> {
+			while (openNotes.consumeClick()) {
+				client.gui.setScreen(new SelectNoteScreen(client.gui.screen()));
+			}
+			long imageLoadGeneration = MdImages.INSTANCE.getLoadGeneration();
+			if (imageLoadGeneration != lastImageLoadGeneration) {
+				lastImageLoadGeneration = imageLoadGeneration;
+				if (pinnedNote != null) {
+					// Images finish loading asynchronously; rebuild the HUD document so
+					// placeholder boxes are replaced by the real image sizes.
+					pinnedNote.invalidateRenderCaches();
+				}
+			}
+			drainWatcherEvents(client);
+		});
+
+		ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+			if (watcher != null) {
+				watcher.stop();
+			}
+			MdImages.INSTANCE.releaseAll();
+		});
+	}
+
+	public static void recordSelfWrite(Path path, long mtimeMillis, long size) {
+		if (watcher != null && path != null) {
+			watcher.recordSelfWrite(path, mtimeMillis, size);
+		}
+	}
+
+	public static void syncWatcherState() {
+		if (watcher == null) {
+			return;
+		}
+		if (NotesConfig.watchFiles) {
+			if (!watcher.isRunning()) {
+				watcher.start();
+			}
+			syncWatcherRoots();
+		} else if (watcher.isRunning()) {
+			watcher.stop();
+		}
+	}
+
+	public static void syncWatcherRoots() {
+		if (watcher == null || !watcher.isRunning()) {
+			return;
+		}
+		File globalDir = Scope.GLOBAL.getCurrentSaveDirectory();
+		Path globalRoot = globalDir != null ? globalDir.toPath() : null;
+		boolean recursiveGlobal = Scope.isVault();
+
+		Path scopeRoot = null;
+		if (Scope.currentScopeIsValid()) {
+			File sd = Scope.getCurrentScope().getCurrentSaveDirectory();
+			if (sd != null) {
+				scopeRoot = sd.toPath();
+			}
+		}
+
+		watcher.updateRoots(globalRoot, recursiveGlobal, scopeRoot, Scope.getAttachmentsRoot(), NotesConfig.getFilePath());
+	}
+
+	private static Collection<Path> collectActiveWatchedPaths() {
+		List<Path> paths = new ArrayList<>(3);
+		if (pinnedNote != null && pinnedNote.getCanonicalPath() != null) {
+			paths.add(pinnedNote.getCanonicalPath());
+		}
+		Minecraft mc = Minecraft.getInstance();
+		if (mc != null && mc.gui != null) {
+			Screen screen = mc.gui.screen();
+			if (screen instanceof ViewNoteScreen v && v.getNote() != null && v.getNote().getCanonicalPath() != null) {
+				paths.add(v.getNote().getCanonicalPath());
+			} else if (screen instanceof EditNoteScreen e && e.getNote() != null && e.getNote().getCanonicalPath() != null) {
+				paths.add(e.getNote().getCanonicalPath());
+			}
+		}
+		return paths;
+	}
+
+	private static void drainWatcherEvents(Minecraft client) {
+		if (watcher == null || !NotesConfig.watchFiles) {
+			return;
+		}
+		NotesWatcher.DrainResult result = watcher.drainSettled();
+		if (result.isEmpty()) {
+			return;
+		}
+
+		boolean needListRefresh = false;
+		boolean configChanged = false;
+		boolean anyImageChanged = false;
+		List<Path> createdNotes = new ArrayList<>();
+
+		if (result.overflowed()) {
+			Note.rebuildIndexOnly();
+			needListRefresh = true;
+			if (pinnedNote != null) {
+				pinnedNote.reloadFromDisk();
+			}
+			Screen screen = client.gui.screen();
+			if (screen instanceof ViewNoteScreen v) {
+				v.onNoteChangedExternally();
+			} else if (screen instanceof EditNoteScreen e) {
+				e.notifyChangedOnDisk();
+			}
+		}
+
+		Path globalRoot = Scope.GLOBAL.getCurrentSaveDirectory() != null
+				? FileUtils.canonicalize(Scope.GLOBAL.getCurrentSaveDirectory().toPath())
+				: null;
+		Path scopeRoot = Scope.currentScopeIsValid() && Scope.getCurrentScope().getCurrentSaveDirectory() != null
+				? FileUtils.canonicalize(Scope.getCurrentScope().getCurrentSaveDirectory().toPath())
+				: null;
+		Path attachmentsRoot = Scope.getAttachmentsRoot();
+
+		for (NotesWatcher.FileChange change : result.changes()) {
+			if (change.isConfig()) {
+				configChanged = true;
+				continue;
+			}
+			Path p = change.path();
+			String name = p.getFileName() != null ? p.getFileName().toString() : "";
+
+			if (FileUtils.isImageFileName(name)) {
+				anyImageChanged = true;
+				MdImages.INSTANCE.evict(p);
+				if (change.kind() == NotesWatcher.EventKind.DELETE) {
+					NoteIndex.INSTANCE.removeFile(p);
+				} else {
+					NoteIndex.INSTANCE.indexFile(p, resolveIndexRoot(p, globalRoot, scopeRoot, attachmentsRoot));
+				}
+				continue;
+			}
+
+			if (FileUtils.isNoteFileName(name)) {
+				needListRefresh = true;
+				if (change.kind() == NotesWatcher.EventKind.DELETE) {
+					NoteIndex.INSTANCE.removeFile(p);
+				} else {
+					NoteIndex.INSTANCE.indexFile(p, resolveIndexRoot(p, globalRoot, scopeRoot, attachmentsRoot));
+					if (change.kind() == NotesWatcher.EventKind.CREATE) {
+						createdNotes.add(p);
+					}
+				}
+			}
+		}
+
+		if (configChanged) {
+			if (NotesConfig.reload()) {
+				String newVault = NotesConfig.vaultPath != null ? NotesConfig.vaultPath : "";
+				if (!newVault.equals(lastVaultPath)) {
+					lastVaultPath = newVault;
+					Note.rebuildIndexOnly();
+					needListRefresh = true;
+				}
+				syncWatcherState();
+				if (pinnedNote != null) {
+					pinnedNote.invalidateRenderCaches();
+				}
+				Screen screen = client.gui.screen();
+				if (screen instanceof ViewNoteScreen v) {
+					v.onNoteChangedExternally();
+				}
+			}
+		}
+
+		if (anyImageChanged && pinnedNote != null) {
+			pinnedNote.invalidateRenderCaches();
+		}
+
+		// Handle pinned note, ViewNoteScreen, EditNoteScreen for note changes
+		for (NotesWatcher.FileChange change : result.changes()) {
+			if (change.isConfig()) {
+				continue;
+			}
+			Path changedPath = FileUtils.canonicalize(change.path());
+			String name = changedPath.getFileName() != null ? changedPath.getFileName().toString() : "";
+			if (!FileUtils.isNoteFileName(name)) {
+				continue;
+			}
+
+			// 1. Pinned note
+			if (pinnedNote != null && changedPath.equals(pinnedNote.getCanonicalPath())) {
+				if (change.kind() == NotesWatcher.EventKind.DELETE) {
+					Path renamed = findMatchingContentHash(pinnedNote.getContentHash(), createdNotes);
+					if (renamed != null) {
+						pinnedNote.repointPath(renamed);
+					} else {
+						pinnedNote = null;
+					}
+				} else {
+					pinnedNote.reloadFromDisk();
+				}
+			}
+
+			// 2. Open screens
+			Screen screen = client.gui.screen();
+			if (screen instanceof ViewNoteScreen v && v.getNote() != null
+					&& changedPath.equals(v.getNote().getCanonicalPath())) {
+				if (change.kind() == NotesWatcher.EventKind.DELETE) {
+					Path renamed = findMatchingContentHash(v.getNote().getContentHash(), createdNotes);
+					if (renamed != null) {
+						v.onNoteRenamedExternally(renamed);
+					} else {
+						v.onNoteDeletedExternally();
+					}
+				} else {
+					v.onNoteChangedExternally();
+				}
+			} else if (screen instanceof EditNoteScreen e && e.getNote() != null
+					&& changedPath.equals(e.getNote().getCanonicalPath())) {
+				e.notifyChangedOnDisk();
+			}
+		}
+
+		if (anyImageChanged && client.gui.screen() instanceof ViewNoteScreen v) {
+			v.onNoteChangedExternally();
+		}
+
+		if (needListRefresh && client.gui.screen() instanceof SelectNoteScreen selectScreen) {
+			selectScreen.refreshNotesPreservingScroll();
+		}
+	}
+
+	private static Path findMatchingContentHash(String expectedHash, List<Path> createdCandidates) {
+		if (expectedHash == null || expectedHash.isEmpty() || createdCandidates.isEmpty()) {
+			return null;
+		}
+		for (Path candidate : createdCandidates) {
+			String h = Note.sha256File(candidate);
+			if (expectedHash.equals(h)) {
+				return candidate;
+			}
+		}
+		return null;
+	}
+
+	private static Path resolveIndexRoot(Path file, Path globalRoot, Path scopeRoot, Path attachmentsRoot) {
+		Path norm = FileUtils.canonicalize(file);
+		if (scopeRoot != null && norm.startsWith(scopeRoot)) {
+			return scopeRoot;
+		}
+		if (globalRoot != null && norm.startsWith(globalRoot)) {
+			return globalRoot;
+		}
+		if (attachmentsRoot != null && norm.startsWith(attachmentsRoot)) {
+			return attachmentsRoot;
+		}
+		return norm.getParent();
 	}
 
 }

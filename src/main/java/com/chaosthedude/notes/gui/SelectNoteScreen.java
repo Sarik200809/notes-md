@@ -14,6 +14,7 @@ public class SelectNoteScreen extends Screen {
 	private NotesButton copyButton;
 	private NotesButton deleteButton;
 	private NotesButton pinButton;
+	private NotesButton settingsButton;
 	private NotesButton cancelButton;
 	private NotesList selectionList;
 
@@ -50,6 +51,12 @@ public class SelectNoteScreen extends Screen {
 		pinButton.active = enable;
 	}
 
+	public void refreshNotesPreservingScroll() {
+		if (selectionList != null) {
+			selectionList.refreshListPreservingScroll();
+		}
+	}
+
 	private void setupButtons() {
 		newButton = addRenderableWidget(new NotesButton(10, 40, 110, 20, Component.translatable("notes.new"), (onPress) -> {
 			minecraft.gui.setScreen(new EditNoteScreen(SelectNoteScreen.this, null));
@@ -82,6 +89,9 @@ public class SelectNoteScreen extends Screen {
 				notesEntry.togglePin();
 				selectionList.refreshList();
 			}
+		}));
+		settingsButton = addRenderableWidget(new NotesButton(10, height - 55, 110, 20, Component.translatable("notes.settings"), (onPress) -> {
+			minecraft.gui.setScreen(new NotesConfigScreen(SelectNoteScreen.this));
 		}));
 		cancelButton = addRenderableWidget(new NotesButton(10, height - 30, 110, 20, Component.translatable("gui.cancel"), (onPress) -> {
 			minecraft.gui.setScreen(prevScreen);

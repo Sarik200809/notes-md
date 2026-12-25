@@ -1,5 +1,7 @@
 package com.chaosthedude.notes.gui;
 
+import java.nio.file.Path;
+
 import com.chaosthedude.notes.note.Note;
 import com.chaosthedude.notes.util.RenderUtils;
 
@@ -14,7 +16,7 @@ public class NotesList extends ObjectSelectionList<NotesListEntry> {
 	public NotesList(SelectNoteScreen notesScreen, Minecraft mc, int x, int y, int width, int height, int itemHeight) {
 		super(mc, width, height, y, itemHeight);
 		this.parentScreen = notesScreen;
-        setX(x);
+		setX(x);
 		refreshList();
 	}
 
@@ -29,13 +31,13 @@ public class NotesList extends ObjectSelectionList<NotesListEntry> {
 	}
 
 	@Override
-    public void extractWidgetRenderState(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTicks) {
-        enableScissor(guiGraphics);
-        extractListBackground(guiGraphics);
-        extractListItems(guiGraphics, mouseX, mouseY, partialTicks);
-        guiGraphics.disableScissor();
-        extractScrollbar(guiGraphics, mouseX, mouseY);
-    }
+	public void extractWidgetRenderState(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTicks) {
+		enableScissor(guiGraphics);
+		extractListBackground(guiGraphics);
+		extractListItems(guiGraphics, mouseX, mouseY, partialTicks);
+		guiGraphics.disableScissor();
+		extractScrollbar(guiGraphics, mouseX, mouseY);
+	}
 
 	@Override
 	protected void extractListBackground(GuiGraphicsExtractor guiGraphics) {
@@ -50,7 +52,7 @@ public class NotesList extends ObjectSelectionList<NotesListEntry> {
 
 	@Override
 	protected void extractSelection(GuiGraphicsExtractor guiGraphics, NotesListEntry entry, int backgroundColor) {
-		// Selection is rendered in renderListBackground()
+		// Selection is rendered in extractListBackground()
 	}
 
 	@Override
@@ -74,6 +76,27 @@ public class NotesList extends ObjectSelectionList<NotesListEntry> {
 			}
 		}
 		setScrollAmount(0);
+	}
+
+	public void refreshListPreservingScroll() {
+		double prevScroll = scrollAmount();
+		Path prevSelected = getSelected() != null ? getSelected().getNote().getCanonicalPath() : null;
+
+		clearEntries();
+		NotesListEntry reselect = null;
+		for (Note note : Note.getCurrentNotes()) {
+			NotesListEntry entry = new NotesListEntry(this, note);
+			if (note.isPinned()) {
+				addEntryToTop(entry);
+			} else {
+				addEntry(entry);
+			}
+			if (prevSelected != null && prevSelected.equals(note.getCanonicalPath())) {
+				reselect = entry;
+			}
+		}
+		selectNote(reselect);
+		setScrollAmount(Math.min(prevScroll, maxScrollAmount()));
 	}
 
 	public void selectNote(NotesListEntry entry) {

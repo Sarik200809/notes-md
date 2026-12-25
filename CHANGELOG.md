@@ -1,3 +1,23 @@
+## Version 2.4.0 (Notes MD fork launch, unreleased)
+### Fabric 26.3
+- Forked as **Notes MD** (`notes_md`, `notes-md`) with attribution to the original [Notes](https://github.com/MattCzyr/Notes) mod by ChaosTheDude / MattCzyr (CC BY-NC-SA 4.0)
+- Added an in-game **Settings** button and an optional **Mod Menu** config screen
+- Added automatic one-time config migration from `notes.json` to `notes_md.json`; `.minecraft/notes/` is preserved unchanged
+- Added path-traversal protection to note, image, and attachment resolution
+- Bundled `LICENSE.md` in the mod JAR and added a mod icon (`assets/notes_md/icon.png`)
+- Added a tag-triggered GitHub Release workflow that publishes the mod JAR with `SHA256SUMS.txt`
+- Added Obsidian-flavored Markdown rendering in the note viewer, editor preview, and pinned HUD (headings, inline styles, highlights, tags, callouts, tasks with click-to-toggle, tables, code blocks, LaTeX math, footnotes, `<details>`, YAML frontmatter, wikilinks with Back history, note transclusion, local images, and Mermaid flowchart/sequence/state/ER/architecture/journey/mindmap/pie diagrams)
+- Added support for reading `.md` and `.txt` notes with `.md` default for new notes, UTF-8 encoding, and atomic saves
+- Added `vaultPath` config option to point the Global scope at an Obsidian vault recursively (skipping dot-folders) with lazy body loading
+- Added live hot-reload file watching (`NotesWatcher`) for notes, images, and `notes.json` with conflict detection in the editor
+- The pinned note sidebar can be scrolled (mouse wheel, scrollbar drag, Shift+wheel for wide diagrams) and resized by dragging its inner edge or corner grip while chat is open
+- Mermaid diagrams now render in the pinned note by default (`mermaidInPinnedNote`)
+- Embedded images now render in the pinned note by default (`imagesInPinnedNote`)
+- Cached parsed/laid-out documents and file metadata to reduce per-frame HUD and GUI overhead
+- Added drag-to-move for the pinned note body, persisted as `pinnedNoteX` / `pinnedNoteY` in `notes.json`
+- Added mouse dragging for Mermaid diagram horizontal scrollbars (Shift + wheel still works)
+- Made resize handles larger and easier to spot, and kept the configured sidebar size when chat is closed
+
 ## Version 3.2.0
 ### NeoForge 26.3, 26.2
 - Updated to NeoForge 26.3

@@ -2,6 +2,7 @@ package com.chaosthedude.notes.util;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -64,7 +65,7 @@ public class RenderUtils {
 
 	// Returns the X position at which text with the given width should start rendering, assuming padding of 5 on each side
 	public static int getPinnedNoteX(String position, int noteWidth) {
-		final String positionLower = position.toLowerCase();
+		final String positionLower = position.toLowerCase(Locale.ROOT);
 		if (positionLower.equals("top_left") || positionLower.equals("center_left")
 				|| positionLower.equals("bottom_left")) {
 			// Left side
@@ -77,7 +78,7 @@ public class RenderUtils {
 
 	// Returns the Y position at which text with the given height should start rendering, assuming padding of 5 on each side
 	public static int getPinnedNoteY(String position, int noteHeight) {
-		final String positionLower = position.toLowerCase();
+		final String positionLower = position.toLowerCase(Locale.ROOT);
 		if (positionLower.equals("top_left") || positionLower.equals("top_right")) {
 			// Top
 			return 5;

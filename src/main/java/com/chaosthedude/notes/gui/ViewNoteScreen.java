@@ -1,13 +1,16 @@
 package com.chaosthedude.notes.gui;
 
-import java.util.ArrayList;
-import java.util.List;
+import java.io.File;
+import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.Deque;
 
 import com.chaosthedude.notes.Notes;
 import com.chaosthedude.notes.config.NotesConfig;
+import com.chaosthedude.notes.markdown.MdImages;
 import com.chaosthedude.notes.note.Note;
-import com.chaosthedude.notes.util.RenderUtils;
-import com.chaosthedude.notes.util.StringUtils;
+import com.chaosthedude.notes.note.NoteIndex;
+import com.chaosthedude.notes.note.Scope;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
@@ -15,49 +18,149 @@ import net.minecraft.network.chat.Component;
 
 public class ViewNoteScreen extends Screen {
 
+	private record HistoryEntry(Note note, double scrollAmount) {
+	}
+
 	private final Screen parentScreen;
-	private NotesButton doneButton;
-	private NotesButton pinButton;
+	private final Deque<HistoryEntry> backStack = new ArrayDeque<>();
+
+	private NotesButton backButton;
 	private NotesButton editButton;
 	private NotesButton deleteButton;
-	private NotesButton prevButton;
-	private NotesButton nextButton;
+	private NotesButton pinButton;
+	private NotesButton doneButton;
+	private MarkdownView markdownView;
+
 	private Note note;
-	private int page;
-	private List<String> pages;
+	private String pendingAnchor;
+	private boolean pendingAnchorIsBlock;
 
 	public ViewNoteScreen(Screen parentScreen, Note note) {
 		super(Component.literal(note.getTitle()));
 		this.parentScreen = parentScreen;
 		this.note = note;
-
-		page = 0;
-		pages = new ArrayList<String>();
-		pages.add("");
+		this.note.ensureLoaded();
 	}
 
 	@Override
 	public void init() {
 		setupButtons();
-		setupPages();
+		markdownView = addRenderableWidget(new MarkdownView(minecraft, this, 130, 35, width - 140, height - 45));
+		markdownView.setWikiLinkHandler(this::handleWikiLink);
+		markdownView.setNote(note, true);
+		if (pendingAnchor != null) {
+			markdownView.scrollToAnchor(pendingAnchor, pendingAnchorIsBlock);
+			pendingAnchor = null;
+		}
+		updateButtonStates();
 	}
 
 	@Override
 	public void tick() {
-		prevButton.active = page > 0;
-		nextButton.active = page < pages.size() - 1;
+		updateButtonStates();
+	}
+
+	private void updateButtonStates() {
+		if (backButton != null) {
+			backButton.active = !backStack.isEmpty();
+		}
+		if (pinButton != null) {
+			pinButton.setMessage(isPinned() ? Component.translatable("notes.unpin") : Component.translatable("notes.pin"));
+		}
 	}
 
 	@Override
 	public void extractRenderState(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTicks) {
 		super.extractRenderState(guiGraphics, mouseX, mouseY, partialTicks);
-		guiGraphics.centeredText(font, title.getString(), width / 2 + 60, 15, -1);
-		displayNote(guiGraphics);
+		String header = note.getTitle();
+		if (note.getRelativeFolder() != null && !note.getRelativeFolder().isEmpty()) {
+			header = note.getRelativeFolder() + header;
+		}
+		guiGraphics.centeredText(font, header, 130 + (width - 140) / 2, 15, 0xffffffff);
 	}
 
-	public void displayNote(GuiGraphicsExtractor guiGraphics) {
-		List<String> lines = RenderUtils.splitStringToWidth(pages.get(page), width - 200);
-		RenderUtils.renderSplitString(guiGraphics, lines, 160, 40, 0xffffffff);
+	@Override
+	public void removed() {
+		super.removed();
+		MdImages.INSTANCE.setOnImageLoadedCallback(null);
+		if (!NotesConfig.imagesInPinnedNote || Notes.pinnedNote == null) {
+			MdImages.INSTANCE.releaseAll();
+		}
+	}
+
+	public Note getNote() {
+		return note;
+	}
+
+	public void onNoteChangedExternally() {
+		if (markdownView != null && note != null) {
+			note.reloadFromDisk();
+			markdownView.reloadNotePreservingScroll(note);
+		}
+	}
+
+	public void onNoteRenamedExternally(Path newPath) {
+		if (note != null) {
+			note.repointPath(newPath);
+			if (markdownView != null) {
+				markdownView.reloadNotePreservingScroll(note);
+			}
+		}
+	}
+
+	public void onNoteDeletedExternally() {
+		if (minecraft != null) {
+			minecraft.gui.setScreen(parentScreen);
+		}
+	}
+
+	private void handleWikiLink(String target, String anchor, boolean isBlockAnchor) {
+		if ((target == null || target.isEmpty()) && anchor != null) {
+			if (markdownView != null) {
+				markdownView.scrollToAnchor(anchor, isBlockAnchor);
+			}
+			return;
+		}
+
+		Path currentDir = note.getCanonicalPath() != null ? note.getCanonicalPath().getParent() : null;
+		Path resolved = NoteIndex.INSTANCE.resolveNote(target, currentDir);
+		if (resolved != null) {
+			backStack.push(new HistoryEntry(note, markdownView != null ? markdownView.scrollAmount() : 0.0));
+			Note targetNote = Note.fromPath(resolved);
+			this.note = targetNote;
+			if (markdownView != null) {
+				markdownView.setNote(targetNote, true);
+				if (anchor != null && !anchor.isEmpty()) {
+					markdownView.scrollToAnchor(anchor, isBlockAnchor);
+				}
+			} else {
+				this.pendingAnchor = anchor;
+				this.pendingAnchorIsBlock = isBlockAnchor;
+			}
+			updateButtonStates();
+			return;
+		}
+
+		// Missing target -> open a new, unsaved note in the editor. Saving it creates
+		// the file; cancelling leaves the vault untouched.
+		Scope targetScope = note.getScope() != null ? note.getScope() : Scope.GLOBAL;
+		File targetDir = targetScope.getCurrentSaveDirectory();
+		Note created = new Note(target, "", targetScope, targetDir, NotesConfig.newNoteExtension);
+		minecraft.gui.setScreen(EditNoteScreen.forUnsavedNote(this, created));
+	}
+
+	private void goBack() {
+		if (backStack.isEmpty()) {
+			return;
+		}
+		HistoryEntry prev = backStack.pop();
+		this.note = prev.note();
+		this.note.ensureLoaded();
+		if (markdownView != null) {
+			markdownView.setNote(this.note, false);
+			markdownView.setScrollAmount(prev.scrollAmount());
+		}
+		updateButtonStates();
 	}
 
 	private void setupButtons() {
@@ -73,47 +176,12 @@ public class ViewNoteScreen extends Screen {
 				minecraft.gui.setScreen(null);
 			}
 		}));
+		backButton = addRenderableWidget(new NotesButton(10, 125, 110, 20, Component.translatable("notes.back"), (onPress) -> {
+			goBack();
+		}));
 		doneButton = addRenderableWidget(new NotesButton(10, height - 30, 110, 20, Component.translatable("gui.done"), (onPress) -> {
 			minecraft.gui.setScreen(parentScreen);
 		}));
-
-		prevButton = addRenderableWidget(new NotesButton(130, height - 30, 20, 20, Component.translatable("<"), (onPress) -> {
-			if (page > 0) {
-				page--;
-			}
-		}));
-		nextButton = addRenderableWidget(new NotesButton(width - 30, height - 30, 20, 20, Component.translatable(">"), (onPress) -> {
-			if (page < pages.size() - 1) {
-				page++;
-			}
-		}));
-	}
-
-	private void setupPages() {
-		if (note != null) {
-			final List<String> lines = NotesConfig.wrapNote ? RenderUtils.splitStringToWidth(note.getFilteredText(), width - 200) : StringUtils.wrapToWidth(note.getFilteredText(), width - 200);
-			pages = new ArrayList<String>();
-			int lineCount = 0;
-			String page = "";
-			for (String line : lines) {
-				if (lineCount > 15) {
-					pages.add(page);
-					page = "";
-					lineCount = 0;
-				}
-
-				page = page + line + "\n";
-				lineCount++;
-			}
-
-			if (!page.isEmpty()) {
-				pages.add(page);
-			}
-		}
-
-		if (pages.isEmpty()) {
-			pages.add("");
-		}
 	}
 
 	private boolean isPinned() {
@@ -125,6 +193,7 @@ public class ViewNoteScreen extends Screen {
 			Notes.pinnedNote = null;
 			pinButton.setMessage(Component.translatable("notes.pin"));
 		} else {
+			note.ensureLoaded();
 			Notes.pinnedNote = note;
 			pinButton.setMessage(Component.translatable("notes.unpin"));
 		}

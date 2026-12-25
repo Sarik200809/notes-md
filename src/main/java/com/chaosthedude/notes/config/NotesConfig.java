@@ -2,111 +2,291 @@ package com.chaosthedude.notes.config;
 
 import java.io.IOException;
 import java.io.Reader;
-import java.io.Writer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicLong;
 
 import com.chaosthedude.notes.Notes;
+import com.chaosthedude.notes.util.FileUtils;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonParseException;
 
 import net.fabricmc.loader.api.FabricLoader;
 
 public class NotesConfig {
-	
+
 	private static Path configFilePath;
-	private static Gson gson = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
-	
+	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
+	private static final AtomicLong CONFIG_REVISION = new AtomicLong(0);
+
 	public static String dateFormat = "M/d/yy h:mm a";
 	public static boolean useInGameEditor = true;
 	public static boolean useInGameViewer = true;
 	public static String pinnedNotePosition = "center_right";
+	// Normalized position of the note's top-left corner; -1 means "use pinnedNotePosition".
+	public static double pinnedNoteX = -1.0;
+	public static double pinnedNoteY = -1.0;
 	public static double pinnedWidthScale = 0.2;
 	public static double pinnedHeightScale = 1.0;
 	public static boolean wrapNote = true;
-	
+
+	public static String vaultPath = "";
+	public static String attachmentsPath = "";
+	public static String newNoteExtension = "md";
+	public static boolean renderMarkdown = true;
+	public static boolean markdownInPinnedNote = true;
+	public static boolean renderImages = true;
+	public static boolean imagesInPinnedNote = true;
+	public static int maxImageSize = 256;
+	public static int imageCacheMB = 16;
+	public static boolean renderMermaid = true;
+	public static boolean mermaidInPinnedNote = true;
+	public static String frontmatterDisplay = "collapsed";
+	public static boolean watchFiles = true;
+
+	public static long getRevision() {
+		return CONFIG_REVISION.get();
+	}
+
+	public static long bumpRevision() {
+		return CONFIG_REVISION.incrementAndGet();
+	}
+
 	public static void load() {
-		Reader reader;
-		if(getFilePath().toFile().exists()) {
-			try {
-				reader = Files.newBufferedReader(getFilePath());
-				
-				Data data = gson.fromJson(reader, Data.class);
-				
-				dateFormat = data.dateFormat;
-				useInGameEditor = data.useInGameEditor;
-				useInGameViewer = data.useInGameViewer;
-				pinnedNotePosition = data.pinnedNotePosition;
-				pinnedWidthScale = data.pinnedWidthScale;
-				pinnedHeightScale = data.pinnedHeightScale;
-				wrapNote = data.wrapNote;
-				
-				reader.close();
-			} catch (IOException e) {
-				throw new RuntimeException(e);
-			}
-		}
+		Path path = getFilePath();
+		migrateLegacyIfNeeded(path, path.resolveSibling("notes.json"));
+		readFromDisk();
 		save();
+		CONFIG_REVISION.incrementAndGet();
 	}
-	
-	public static void save() {
+
+	/**
+	 * Copies the legacy upstream {@code notes.json} to the fork's config path when the new
+	 * config does not exist yet. The legacy file is left untouched so users can switch back.
+	 *
+	 * @return true if a migration copy was written
+	 */
+	public static boolean migrateLegacyIfNeeded(Path newPath, Path legacyPath) {
+		if (newPath == null || legacyPath == null) {
+			return false;
+		}
+		if (newPath.toAbsolutePath().normalize().equals(legacyPath.toAbsolutePath().normalize())) {
+			return false;
+		}
+		if (Files.exists(newPath)) {
+			return false;
+		}
+		if (!Files.isRegularFile(legacyPath)) {
+			return false;
+		}
 		try {
-			Writer writer = Files.newBufferedWriter(getFilePath());
-			Data data = new Data(dateFormat, useInGameEditor, useInGameViewer, pinnedNotePosition, pinnedWidthScale, pinnedHeightScale, wrapNote);
-			gson.toJson(data, writer);
-			writer.close();
+			String json = Files.readString(legacyPath, StandardCharsets.UTF_8);
+			FileUtils.writeStringAtomic(newPath, json);
+			Notes.LOGGER.info("Migrated legacy config {} to {}", legacyPath, newPath);
+			return true;
 		} catch (IOException e) {
-			throw new RuntimeException(e);
+			Notes.LOGGER.warn("Failed to migrate legacy config {} to {}: {}", legacyPath, newPath, e.getMessage());
+			return false;
 		}
 	}
-	
-	private static Path getFilePath() {
-		if(configFilePath == null) {
+
+	public static boolean reload() {
+		boolean ok = readFromDisk();
+		if (ok) {
+			CONFIG_REVISION.incrementAndGet();
+		}
+		return ok;
+	}
+
+	private static boolean readFromDisk() {
+		Path path = getFilePath();
+		if (!Files.exists(path)) {
+			return false;
+		}
+		try (Reader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
+			Data data = GSON.fromJson(reader, Data.class);
+			if (data == null) {
+				data = new Data();
+			}
+			applyData(data);
+			return true;
+		} catch (IOException | JsonParseException e) {
+			Notes.LOGGER.warn("Failed to read config {}: {}", path, e.getMessage());
+			return false;
+		}
+	}
+
+	/** Resets every config field to the same defaults as a fresh {@link Data} instance. */
+	public static void resetDefaults() {
+		applyData(new Data());
+	}
+
+	/**
+	 * Pure normalisation of a persisted custom HUD position. Any negative value
+	 * means "use pinnedNotePosition" and becomes exactly -1.0; values in [0, 1]
+	 * are kept; null, NaN and anything above 1 fall back to {@code fallback}.
+	 */
+	public static double normalizePosition(Double value, double fallback) {
+		if (value == null || Double.isNaN(value) || value > 1.0) {
+			return fallback;
+		}
+		return value < 0.0 ? -1.0 : value;
+	}
+
+	private static void applyData(Data data) {
+		Data defaults = new Data();
+		dateFormat = data.dateFormat != null && !data.dateFormat.isEmpty() ? data.dateFormat : defaults.dateFormat;
+		useInGameEditor = data.useInGameEditor;
+		useInGameViewer = data.useInGameViewer;
+		pinnedNotePosition = data.pinnedNotePosition != null ? data.pinnedNotePosition : defaults.pinnedNotePosition;
+		pinnedNoteX = normalizePosition(data.pinnedNoteX, defaults.pinnedNoteX);
+		pinnedNoteY = normalizePosition(data.pinnedNoteY, defaults.pinnedNoteY);
+		pinnedWidthScale = data.pinnedWidthScale > 0.0 ? data.pinnedWidthScale : defaults.pinnedWidthScale;
+		pinnedHeightScale = data.pinnedHeightScale > 0.0 ? data.pinnedHeightScale : defaults.pinnedHeightScale;
+		wrapNote = data.wrapNote;
+
+		vaultPath = data.vaultPath != null ? data.vaultPath.trim() : defaults.vaultPath;
+		attachmentsPath = data.attachmentsPath != null ? data.attachmentsPath.trim() : defaults.attachmentsPath;
+		String ext = data.newNoteExtension != null ? data.newNoteExtension.trim().toLowerCase(Locale.ROOT) : defaults.newNoteExtension;
+		if (ext.startsWith(".")) {
+			ext = ext.substring(1);
+		}
+		newNoteExtension = ("md".equals(ext) || "txt".equals(ext)) ? ext : defaults.newNoteExtension;
+
+		renderMarkdown = data.renderMarkdown;
+		markdownInPinnedNote = data.markdownInPinnedNote;
+		renderImages = data.renderImages;
+		imagesInPinnedNote = data.imagesInPinnedNote;
+		maxImageSize = data.maxImageSize >= 16 ? Math.min(data.maxImageSize, 2048) : defaults.maxImageSize;
+		imageCacheMB = data.imageCacheMB >= 1 ? Math.min(data.imageCacheMB, 512) : defaults.imageCacheMB;
+		renderMermaid = data.renderMermaid;
+		mermaidInPinnedNote = data.mermaidInPinnedNote;
+
+		String fm = data.frontmatterDisplay != null ? data.frontmatterDisplay.trim().toLowerCase(Locale.ROOT) : defaults.frontmatterDisplay;
+		frontmatterDisplay = ("hidden".equals(fm) || "collapsed".equals(fm) || "expanded".equals(fm)) ? fm : defaults.frontmatterDisplay;
+		watchFiles = data.watchFiles;
+	}
+
+	public static void save() {
+		Path path = getFilePath();
+		try {
+			String json = GSON.toJson(Data.fromCurrent());
+			Path canonicalPath = FileUtils.writeStringAtomic(path, json);
+			if (canonicalPath != null) {
+				// Self-write suppression prevents the watcher from reloading the config
+				// and invalidating caches after every pinned-note drag/resize.
+				Notes.recordSelfWrite(canonicalPath, Files.getLastModifiedTime(canonicalPath).toMillis(), Files.size(canonicalPath));
+			}
+		} catch (IOException e) {
+			Notes.LOGGER.error("Failed to save config {}", path, e);
+		}
+	}
+
+	public static Path getFilePath() {
+		if (configFilePath == null) {
 			configFilePath = FabricLoader.getInstance().getConfigDir().resolve(Notes.MODID + ".json");
 		}
 		return configFilePath;
 	}
-	
+
 	private static class Data {
-		private final String dateFormatComment = "The date format used in timestamps. Uses Unicode CLDR syntax.";
-		private final String dateFormat;
+		private String dateFormatComment = "The date format used in timestamps. Uses Unicode CLDR syntax.";
+		private String dateFormat = "M/d/yy h:mm a";
 
-		private final String useInGameEditorComment = "Determines whether the in-game editor or the system's default text editor will be used to edit notes. If the system editor is not available, the in-game editor will be used.";
-		private final boolean useInGameEditor;
+		private String useInGameEditorComment = "Determines whether the in-game editor or the system's default text editor will be used to edit notes. If the system editor is not available, the in-game editor will be used.";
+		private boolean useInGameEditor = true;
 
-		private final String useInGameViewerComment = "Determines whether the in-game viewer or the system's default text viewer will be used to view notes. If the system viewer is not available, the in-game viewer will be used.";
-		private final boolean useInGameViewer;
+		private String useInGameViewerComment = "Determines whether the in-game viewer or the system's default text viewer will be used to view notes. If the system viewer is not available, the in-game viewer will be used.";
+		private boolean useInGameViewer = true;
 
-		private final String pinnedNotePositionComment = "The HUD position of a pinned note. Values: top_left, top_right, center_left, center_right, bottom_left, bottom_right";
-		private final String pinnedNotePosition;
+		private String pinnedNotePositionComment = "The HUD position of a pinned note. Values: top_left, top_right, center_left, center_right, bottom_left, bottom_right";
+		private String pinnedNotePosition = "center_right";
 
-		private final String pinnedWidthScaleComment = "The maximum width of a pinned note relative to the screen's width.";
-		private final double pinnedWidthScale;
+		private String pinnedNoteXComment = "Custom X position of the pinned note as a fraction of the screen width (0-1, or -1 to use pinnedNotePosition). Drag the note while chat is open to change it.";
+		private Double pinnedNoteX = -1.0;
 
-		private final String pinnedHeightScaleComment = "The maximum percentage of the screen's display height that a pinned note can take up.";
-		private final double pinnedHeightScale;
+		private String pinnedNoteYComment = "Custom Y position of the pinned note as a fraction of the screen height (0-1, or -1 to use pinnedNotePosition). Drag the note while chat is open to change it.";
+		private Double pinnedNoteY = -1.0;
 
-		private final String wrapNoteComment = "Determines whether displayed notes will be word wrapped.";
-		private final boolean wrapNote;
-		
+		private String pinnedWidthScaleComment = "The exact width of a pinned note as a fraction of the screen's width. Can also be changed by dragging the sidebar edge while chat is open.";
+		private double pinnedWidthScale = 0.2;
+
+		private String pinnedHeightScaleComment = "The maximum percentage of the screen's display height that a pinned note can take up. Can also be changed by dragging the sidebar edge while chat is open.";
+		private double pinnedHeightScale = 1.0;
+
+		private String wrapNoteComment = "Determines whether displayed notes will be word wrapped.";
+		private boolean wrapNote = true;
+
+		private String vaultPathComment = "Absolute path to an Obsidian vault (or Markdown folder). When set and valid, replaces the Global scope recursively.";
+		private String vaultPath = "";
+
+		private String attachmentsPathComment = "Optional absolute path to an Obsidian attachments folder. Leave empty to auto-detect from .obsidian/app.json when vaultPath is inside an Obsidian vault.";
+		private String attachmentsPath = "";
+
+		private String newNoteExtensionComment = "File extension for newly created notes ('md' or 'txt').";
+		private String newNoteExtension = "md";
+
+		private String renderMarkdownComment = "Render Obsidian-flavored Markdown in the note viewer and editor preview.";
+		private boolean renderMarkdown = true;
+
+		private String markdownInPinnedNoteComment = "Render Markdown formatting in the pinned HUD note.";
+		private boolean markdownInPinnedNote = true;
+
+		private String renderImagesComment = "Render embedded local images in the note viewer.";
+		private boolean renderImages = true;
+
+		private String imagesInPinnedNoteComment = "Render embedded local images in the pinned HUD note.";
+		private boolean imagesInPinnedNote = true;
+
+		private String maxImageSizeComment = "Maximum pixel dimension (width or height) to downscale loaded note images to.";
+		private int maxImageSize = 256;
+
+		private String imageCacheMBComment = "Maximum texture cache memory budget in megabytes for rendered note images.";
+		private int imageCacheMB = 16;
+
+		private String renderMermaidComment = "Render Mermaid diagrams (flowchart, sequenceDiagram, stateDiagram, erDiagram, journey, mindmap, architecture, pie) in the note viewer.";
+		private boolean renderMermaid = true;
+
+		private String mermaidInPinnedNoteComment = "Render Mermaid diagrams in the pinned HUD note.";
+		private boolean mermaidInPinnedNote = true;
+
+		private String frontmatterDisplayComment = "How YAML frontmatter is displayed: 'hidden', 'collapsed', or 'expanded'.";
+		private String frontmatterDisplay = "collapsed";
+
+		private String watchFilesComment = "Watch note directories, the Obsidian vault, and notes.json for live hot-reload.";
+		private boolean watchFiles = true;
+
 		private Data() {
-			dateFormat = "M/d/yy h:mm a";
-			useInGameEditor = true;
-			useInGameViewer = true;
-			pinnedNotePosition = "center_right";
-			pinnedWidthScale = 0.2;
-			pinnedHeightScale = 1.0;
-			wrapNote = true;
 		}
-		
-		private Data(String dateFormat, boolean useInGameEditor, boolean useInGameViewer, String pinnedNotePosition, double pinnedWidthScale, double pinnedHeightScale, boolean wrapNote) {
-			this.dateFormat = dateFormat;
-			this.useInGameEditor = useInGameEditor;
-			this.useInGameViewer = useInGameViewer;
-			this.pinnedNotePosition = pinnedNotePosition;
-			this.pinnedWidthScale = pinnedWidthScale;
-			this.pinnedHeightScale = pinnedHeightScale;
-			this.wrapNote = wrapNote;
+
+		private static Data fromCurrent() {
+			Data data = new Data();
+			data.dateFormat = NotesConfig.dateFormat;
+			data.useInGameEditor = NotesConfig.useInGameEditor;
+			data.useInGameViewer = NotesConfig.useInGameViewer;
+			data.pinnedNotePosition = NotesConfig.pinnedNotePosition;
+			data.pinnedNoteX = NotesConfig.pinnedNoteX;
+			data.pinnedNoteY = NotesConfig.pinnedNoteY;
+			data.pinnedWidthScale = NotesConfig.pinnedWidthScale;
+			data.pinnedHeightScale = NotesConfig.pinnedHeightScale;
+			data.wrapNote = NotesConfig.wrapNote;
+			data.vaultPath = NotesConfig.vaultPath;
+			data.attachmentsPath = NotesConfig.attachmentsPath;
+			data.newNoteExtension = NotesConfig.newNoteExtension;
+			data.renderMarkdown = NotesConfig.renderMarkdown;
+			data.markdownInPinnedNote = NotesConfig.markdownInPinnedNote;
+			data.renderImages = NotesConfig.renderImages;
+			data.imagesInPinnedNote = NotesConfig.imagesInPinnedNote;
+			data.maxImageSize = NotesConfig.maxImageSize;
+			data.imageCacheMB = NotesConfig.imageCacheMB;
+			data.renderMermaid = NotesConfig.renderMermaid;
+			data.mermaidInPinnedNote = NotesConfig.mermaidInPinnedNote;
+			data.frontmatterDisplay = NotesConfig.frontmatterDisplay;
+			data.watchFiles = NotesConfig.watchFiles;
+			return data;
 		}
 	}
 

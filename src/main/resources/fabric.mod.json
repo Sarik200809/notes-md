@@ -1,19 +1,22 @@
 {
   "schemaVersion": 1,
-  "id": "notes",
+  "id": "notes_md",
   "version": "${version}",
 
-  "name": "Notes",
-  "description": "Clientside in-game notepad.",
+  "name": "Notes MD",
+  "description": "Clientside in-game notepad with Obsidian-flavored Markdown, Mermaid diagrams, vault sync, and a pinned HUD sidebar. Fork of Notes by ChaosTheDude.",
   "authors": [
+    "Sarik200809",
     "ChaosTheDude"
   ],
   "contact": {
-    "homepage": "https://www.curseforge.com/minecraft/mc-mods/notes",
-    "sources": "https://github.com/MattCzyr/Note"
+    "homepage": "https://github.com/Sarik200809/notes-md",
+    "sources": "https://github.com/Sarik200809/notes-md",
+    "issues": "https://github.com/Sarik200809/notes-md/issues"
   },
 
-  "license": "CC BY-NC-SA 4.0",
+  "license": "CC-BY-NC-SA-4.0",
+  "icon": "assets/notes_md/icon.png",
 
   "accessWidener": "notes.accesswidener",
 
@@ -21,6 +24,9 @@
   "entrypoints": {
     "client": [
       "com.chaosthedude.notes.Notes"
+    ],
+    "modmenu": [
+      "com.chaosthedude.notes.compat.NotesModMenuImpl"
     ]
   },
   "mixins": [
@@ -31,5 +37,8 @@
     "fabricloader": ">=${loader_version}",
     "fabric-api": "*",
     "minecraft": "~${minecraft_version}"
+  },
+  "suggests": {
+    "modmenu": "*"
   }
 }
