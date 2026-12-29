@@ -1,19 +1,13 @@
 package com.chaosthedude.notes.note;
 
 import java.io.File;
-import java.io.Reader;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 
 import com.chaosthedude.notes.Notes;
 import com.chaosthedude.notes.config.NotesConfig;
 import com.chaosthedude.notes.util.FileUtils;
 import com.chaosthedude.notes.util.StringUtils;
-import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ServerData;
@@ -33,6 +27,12 @@ public class Scope {
 				return vault.toFile();
 			}
 			return getRootSaveDirectory();
+		}
+
+		@Override
+		public File getNewNoteDirectory(Path currentNote) {
+			Path vault = getVaultRoot();
+			return vault != null ? Obsidian.newNoteFolder(vault, NotesConfig.newNoteFolder, currentNote).toFile() : getRootSaveDirectory();
 		}
 	};
 
@@ -88,6 +88,15 @@ public class Scope {
 		return getRootSaveDirectory();
 	}
 
+	/**
+	 * The folder a new note goes into.
+	 *
+	 * @param currentNote the folder of the note it is created from, or null
+	 */
+	public File getNewNoteDirectory(Path currentNote) {
+		return getCurrentSaveDirectory();
+	}
+
 	public File getRootSaveDirectory() {
 		final File saveDirFile = new File(FileUtils.getRootSaveDirectory(), saveDir);
 		if (!saveDirFile.exists()) {
@@ -103,7 +112,7 @@ public class Scope {
 			lastWarnedInvalidVault = null;
 			return null;
 		}
-		Path p = resolveUserPath(raw);
+		Path p = Obsidian.resolvePath(raw);
 		if (p != null && Files.isDirectory(p)) {
 			lastWarnedInvalidVault = null;
 			return FileUtils.canonicalize(p);
@@ -118,8 +127,7 @@ public class Scope {
 	/**
 	 * Returns the attachments folder for image embeds:
 	 * 1. Explicit NotesConfig.attachmentsPath if configured and valid.
-	 * 2. Auto-detected from an enclosing Obsidian vault's .obsidian/app.json ("attachmentFolderPath")
-	 *    when vaultPath points at a vault or subfolder inside one.
+	 * 2. The one set in Obsidian, when vaultPath points at a vault or a folder inside one.
 	 */
 	public static Path getAttachmentsRoot() {
 		long rev = NotesConfig.getRevision();
@@ -134,70 +142,43 @@ public class Scope {
 
 	private static Path resolveAttachmentsRootUncached() {
 		if (NotesConfig.attachmentsPath != null && !NotesConfig.attachmentsPath.isBlank()) {
-			Path explicit = resolveUserPath(NotesConfig.attachmentsPath);
+			Path explicit = Obsidian.resolvePath(NotesConfig.attachmentsPath);
 			if (explicit != null && Files.isDirectory(explicit)) {
 				return FileUtils.canonicalize(explicit);
 			}
 		}
 
-		Path vault = getVaultRoot();
+		Path root = getVaultRoot();
+		Path vault = root != null ? Obsidian.vaultContaining(root) : null;
 		if (vault == null) {
 			return null;
 		}
-
-		// Walk up up to 6 parent directories looking for .obsidian/app.json
-		Path cur = vault;
-		for (int depth = 0; depth <= 6 && cur != null; depth++) {
-			Path appJson = cur.resolve(".obsidian").resolve("app.json");
-			if (Files.isRegularFile(appJson)) {
-				try (Reader r = Files.newBufferedReader(appJson, StandardCharsets.UTF_8)) {
-					JsonElement rootEl = JsonParser.parseReader(r);
-					if (rootEl != null && rootEl.isJsonObject()) {
-						JsonObject obj = rootEl.getAsJsonObject();
-						JsonElement folderEl = obj.get("attachmentFolderPath");
-						if (folderEl != null && folderEl.isJsonPrimitive()) {
-							String rel = folderEl.getAsString().trim();
-							if (!rel.isEmpty() && !rel.equals("./") && !rel.equals(".")) {
-								if (rel.startsWith("./")) {
-									rel = rel.substring(2);
-								}
-								Path canonicalCur = FileUtils.canonicalize(cur);
-								Path candidate = cur.resolve(rel).normalize();
-								Path canonicalCandidate = FileUtils.canonicalize(candidate);
-								if (canonicalCandidate.startsWith(canonicalCur) && Files.isDirectory(canonicalCandidate)) {
-									return canonicalCandidate;
-								}
-							}
-						}
-					}
-				} catch (Exception e) {
-					Notes.LOGGER.debug("Failed reading {}: {}", appJson, e.getMessage());
-				}
-				// Even if attachmentFolderPath is unset, attachments may sit at the Obsidian vault root
-				return cur.equals(vault) ? null : FileUtils.canonicalize(cur);
-			}
-			cur = cur.getParent();
+		Path attachments = Obsidian.attachmentsFolder(vault);
+		if (attachments != null) {
+			return FileUtils.canonicalize(attachments);
 		}
-		return null;
-	}
-
-	private static Path resolveUserPath(String raw) {
-		String expanded = raw.trim();
-		if (expanded.startsWith("~/") || expanded.equals("~")) {
-			String home = System.getProperty("user.home");
-			if (home != null && !home.isEmpty()) {
-				expanded = home + expanded.substring(1);
-			}
-		}
-		try {
-			return Path.of(expanded).toAbsolutePath().normalize();
-		} catch (InvalidPathException e) {
-			return null;
-		}
+		// Without a fixed folder, images can be anywhere in the vault
+		return vault.equals(root) ? null : FileUtils.canonicalize(vault);
 	}
 
 	public static boolean isVault() {
 		return getVaultRoot() != null;
+	}
+
+	/** A vault folder is set but cannot be found, e.g. on a drive that is not connected. */
+	public static boolean isVaultMissing() {
+		return NotesConfig.vaultPath != null && !NotesConfig.vaultPath.isBlank() && getVaultRoot() == null;
+	}
+
+	/** The Obsidian vault that a note belongs to, or null if Obsidian cannot open it. */
+	public static Path getObsidianVault(Path note) {
+		Path root = getVaultRoot();
+		return root != null && note != null && note.startsWith(root) ? Obsidian.vaultContaining(root) : null;
+	}
+
+	/** Makes the next lookup read the vault's own settings again. */
+	public static void forgetAttachmentsRoot() {
+		cachedAttachmentsRev = -1;
 	}
 
 	public static Scope getCurrentScope() {

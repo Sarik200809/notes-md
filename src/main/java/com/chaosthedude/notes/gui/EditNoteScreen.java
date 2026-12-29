@@ -4,6 +4,7 @@ import com.chaosthedude.notes.Notes;
 import com.chaosthedude.notes.note.Note;
 import com.chaosthedude.notes.note.Scope;
 import com.chaosthedude.notes.util.NotesToast;
+import com.chaosthedude.notes.util.RenderUtils;
 import com.chaosthedude.notes.util.StringUtils;
 import com.chaosthedude.notes.util.TextPreserve;
 
@@ -237,7 +238,7 @@ public class EditNoteScreen extends Screen {
 		}
 		super.extractRenderState(guiGraphics, mouseX, mouseY, partialTicks);
 		guiGraphics.centeredText(font, title.getString(), width / 2 + 60, 15, 0xffffffff);
-		guiGraphics.centeredText(font, I18n.get("notes.saveAs", cachedSaveAsName != null ? cachedSaveAsName : ""), width / 2 + 55, 65, 0xffaaaaaa);
+		guiGraphics.centeredText(font, cachedSaveAsName != null ? cachedSaveAsName : "", width / 2 + 55, 65, 0xffaaaaaa);
 	}
 
 	private void setupButtons() {
@@ -407,7 +408,8 @@ public class EditNoteScreen extends Screen {
 		}
 		lastTitleForSaveAs = curTitle;
 		lastScopeForSaveAs = scope;
-		cachedSaveAsName = note.getSaveFile().getName();
+		String name = I18n.get("notes.saveAs", note.getRelativeFolder() + note.getSaveFile().getName());
+		cachedSaveAsName = font.width(name) > width - 140 ? RenderUtils.addEllipses(name, width - 140) : name;
 	}
 
 	private void insertBiome() {

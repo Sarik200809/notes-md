@@ -1,7 +1,12 @@
 ## Version 2.4.0 (Notes MD fork launch, unreleased)
 ### Fabric 26.3
 - Forked as **Notes MD** (`notes_md`, `notes-md`) with attribution to the original [Notes](https://github.com/MattCzyr/Notes) mod by ChaosTheDude / MattCzyr (CC BY-NC-SA 4.0)
-- Added an in-game **Settings** button and an optional **Mod Menu** config screen
+- Added an in-game settings page with an explanation for every option, also available through **Mod Menu**
+- Added a vault picker: vaults known to Obsidian are found automatically and connected with one click
+- New notes go to the folder set in Obsidian, or to one chosen in the settings (`newNoteFolder`)
+- Added an **Open in Obsidian** button to the note viewer
+- Notes deleted from an Obsidian vault go to its `.trash` folder, unless Obsidian is set to delete permanently
+- Added a warning when the connected vault can't be found
 - Added automatic one-time config migration from `notes.json` to `notes_md.json`; `.minecraft/notes/` is preserved unchanged
 - Added path-traversal protection to note, image, and attachment resolution
 - Bundled `LICENSE.md` in the mod JAR and added a mod icon (`assets/notes_md/icon.png`)
@@ -19,6 +24,8 @@
 - Leaving the editor with Esc or Cancel now asks before discarding changes
 - The editor stays open and shows a message when a note can't be saved
 - Fixed notes with a dot in the title being blanked by Reload, and renamed when saved
+- Titles can contain dots, so "v1.3" is no longer saved as "v1_3"
+- Fixed links such as `[[Folder/Note]]` creating a note called `Folder_Note`
 - Fixed notes that aren't UTF-8 showing up empty and being overwritten when saved
 - Fixed notes moving to the top folder when Global was switched off and on again
 - Fixed titles longer than 32 characters being cut off in the editor

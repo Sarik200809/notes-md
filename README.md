@@ -12,7 +12,7 @@ Downloads are published on [GitHub Releases](https://github.com/Sarik200809/note
 - **Scopes** — notes are *Global* (available everywhere), *Local* (per singleplayer world) or *Remote* (per server). They are stored as plain files under `.minecraft/notes/`.
 - **Insert helpers** — the editor can insert your current biome, chunk and coordinates.
 - **Markdown & Obsidian** — `.md` and `.txt` notes, rendered with Obsidian-flavored Markdown in the viewer, the editor preview and the pinned sidebar.
-- **Obsidian vault sync** — point the Global scope at an Obsidian vault and edit the same notes from Obsidian and Minecraft with live reload.
+- **Works with Obsidian** — pick your vault in the settings and edit the same notes in Obsidian and Minecraft, with live updates. [How it works](#using-it-with-obsidian)
 - **Mermaid diagrams** — rendered natively in-game, including in the pinned sidebar.
 - **Pinned note sidebar** — pin a note to the HUD. While chat is open you can scroll and resize it with the mouse.
 
@@ -24,7 +24,7 @@ Downloads are published on [GitHub Releases](https://github.com/Sarik200809/note
 | Blocks | Block quotes, ordered/unordered lists, task lists (click a checkbox to toggle it), tables with column alignment, fenced code blocks, horizontal rules, `<details>`/`<summary>` |
 | Obsidian | Callouts (`> [!note]`, foldable `> [!tip]-`), `[[wikilinks]]` with `#heading` / `#^block` anchors and aliases (with a Back history), `![[note]]` transclusion, `![[image.png]]` embeds, footnotes, YAML frontmatter (`hidden`, `collapsed` or `expanded`) |
 | Math | `$inline$` and `$$block$$` LaTeX, converted to Unicode |
-| Images | Local PNG/JPG/GIF/BMP embeds, downscaled to `maxImageSize` and cached within `imageCacheMB`. Images in Obsidian's attachments folder resolve by file name |
+| Images | Local PNG/JPG/GIF/BMP embeds, scaled down to the size chosen in the settings. Images in Obsidian's attachments folder resolve by file name |
 
 Files over 256 KB fall back to plain text.
 
@@ -60,22 +60,55 @@ Pin a note from the note list to show it on the HUD. By default it sits at `pinn
 | Drag the bottom edge (top edge for `bottom_*` positions) | Change the height |
 | Drag the dotted corner grip | Change both |
 
-The new size and position are saved to `pinnedWidthScale` / `pinnedHeightScale` / `pinnedNoteX` / `pinnedNoteY` in `notes_md.json` when you let go. The note keeps the configured size whether chat is open or closed. When chat is closed, a scrollbar shows that the note has more content, and the note keeps the position you last scrolled to. To go back to the anchor-based position, set `pinnedNoteX` and `pinnedNoteY` to `-1`.
+The new size and position are saved to `pinnedWidthScale` / `pinnedHeightScale` / `pinnedNoteX` / `pinnedNoteY` in `notes_md.json` when you let go. The note keeps the configured size whether chat is open or closed. When chat is closed, a scrollbar shows that the note has more content, and the note keeps the position you last scrolled to. To put it back in one of the fixed spots, change **Position** under *Settings → Pinned Note*.
 
-## Obsidian vault sync
+## Using it with Obsidian
 
-Set `vaultPath` to a folder inside an Obsidian vault (or any folder of Markdown files). That folder replaces the Global scope:
+There is no plugin, account or sync involved. An Obsidian vault is a folder of Markdown files, and Notes MD opens that same folder. Whatever you write in one is simply there in the other.
 
-- Subfolders are included. Hidden folders such as `.obsidian` and `.trash` are skipped.
-- Note bodies load only when a note is opened.
-- New notes are created as `.md` by default (`newNoteExtension`) and saved as UTF-8 with atomic writes, so Obsidian never sees a half-written file. Notes in an older encoding (UTF-16, Windows-1252, Latin-1) can be read too, and become UTF-8 when saved.
-- With `watchFiles` enabled, edits made in Obsidian (or any other editor) show up in-game straight away, including in the pinned sidebar and in embedded images. If a note changes on disk while you're editing it, the editor shows **Changed on disk** with **Reload** and **Keep mine** buttons.
-- The attachments folder is read from the vault's `.obsidian/app.json` (`attachmentFolderPath`). You can override it with `attachmentsPath`.
-- `notes_md.json` itself is also watched, so config edits apply without restarting. If the file has a mistake in it, the game tells you and leaves it alone; changing a setting in-game then keeps your version as `notes_md.json.broken`.
+### Connect your vault
 
-## Configuration
+1. Open the note list (**N**) and click **Settings**, then **Obsidian**.
+2. Your vaults are listed under **Your vaults**. Click **Use** next to the one you want. If it is missing, open it in Obsidian once, or type its folder under **Folder**.
+3. Click **Save**. The vault's notes now show up in the note list, marked *(Global)*.
 
-Settings live in `.minecraft/config/notes_md.json`. Each option has a comment next to it in the file. An existing `notes.json` is copied to `notes_md.json` once on first launch, and your notes in `.minecraft/notes/` are preserved unchanged. You can also change settings in-game using the **Settings** button on the note list, or through the optional **Mod Menu** config screen when [Mod Menu](https://modrinth.com/mod/mod-menu) is installed.
+You can also point **Folder** at a folder inside your vault, such as `My Vault/Games/Minecraft`, so that only those notes show up in the game. Links from there to the rest of the vault then don't work. Any other folder of `.md` or `.txt` files works too, even without Obsidian. **Disconnect** goes back to `.minecraft/notes/global` and doesn't delete anything.
+
+### What goes where
+
+- **Global** notes are the vault's notes, including all subfolders. Hidden folders such as `.obsidian` and `.trash` are skipped.
+- **Local** (one world) and **Remote** (one server) notes stay in `.minecraft/notes/` and never end up in the vault. In a world, a new note is Local until you turn on **Global** in the editor.
+- **New notes** go into the folder set in Obsidian under *Files and links → Default location for new notes*. Set **Folder for new notes** in the game to use a different one. The editor shows the full path before you save.
+- **Images** are found anywhere in the vault, or in the attachments folder set in Obsidian.
+- **Deleted notes** are moved to the vault's `.trash` folder, where you can get them back. Only if Obsidian is set to *Permanently delete* are they gone for good. (Obsidian's *system trash* option also ends up in `.trash`, because the game can't use the system trash.)
+
+### Editing in both at once
+
+- Changes saved in Obsidian show up in the game right away: in the list, in an open note and in the pinned note. This needs **Live updates**, which is on by default.
+- If a note changes on disk while you are editing it in the game, the editor says **Changed on disk** and lets you choose between **Reload** and **Keep mine**. Nothing is overwritten without asking.
+- Files are written in one step, so Obsidian never sees half a note.
+- **Open in Obsidian** in the note viewer jumps to the same note in Obsidian.
+
+### Links
+
+`[[Note]]`, `[[Folder/Note]]`, `[[Note#Heading]]`, `[[Note|text]]` and `![[Note]]` work like in Obsidian, and **Back** returns to the note you came from. Clicking a link to a note that doesn't exist opens a new note, which is created where Obsidian would create it.
+
+### What doesn't carry over
+
+- Renaming a note in the game does not update the links to it. Rename it in Obsidian if other notes link to it.
+- Community plugins (Dataview, Templater, Tasks, ...), themes, canvases and bases are not supported. Their code shows up as plain text.
+- If the vault can't be found, for example because its drive isn't connected, the game tells you and uses `.minecraft/notes/global` until it is back.
+
+Notes MD reads two of Obsidian's files: its list of vaults (`obsidian.json`) and the vault's `.obsidian/app.json`. It never changes them, and nothing leaves your computer.
+
+## Settings
+
+Click **Settings** in the note list, or the settings button in [Mod Menu](https://modrinth.com/mod/mod-menu) if you have it installed. Every option is explained on the page, and nothing changes until you click **Save**.
+
+<details>
+<summary>The settings file</summary>
+
+The settings are stored in `.minecraft/config/notes_md.json`, with a comment next to each option. Edits to the file apply without restarting. If it has a mistake in it, the game tells you and leaves the file alone; changing a setting in the game then keeps your version as `notes_md.json.broken`. An existing `notes.json` from the original Notes mod is copied once on first launch.
 
 | Option | Default | Description |
 | --- | --- | --- |
@@ -89,6 +122,7 @@ Settings live in `.minecraft/config/notes_md.json`. Each option has a comment ne
 | `pinnedHeightScale` | `1.0` | Maximum sidebar height (including padding) as a fraction of the screen height |
 | `vaultPath` | `""` | Absolute path to an Obsidian vault or Markdown folder to use as the Global scope |
 | `attachmentsPath` | `""` | Attachments folder override. Leave empty to auto-detect it from `.obsidian/app.json` |
+| `newNoteFolder` | `""` | Folder for new Global notes, relative to `vaultPath`. Leave empty to use Obsidian's own setting |
 | `newNoteExtension` | `md` | Extension for new notes (`md` or `txt`) |
 | `renderMarkdown` | `true` | Render Markdown in the viewer and editor preview |
 | `markdownInPinnedNote` | `true` | Render Markdown in the pinned sidebar |
@@ -100,6 +134,8 @@ Settings live in `.minecraft/config/notes_md.json`. Each option has a comment ne
 | `mermaidInPinnedNote` | `true` | Render Mermaid diagrams in the pinned sidebar |
 | `frontmatterDisplay` | `collapsed` | `hidden`, `collapsed` or `expanded` |
 | `watchFiles` | `true` | Live-reload notes, the vault, images and `notes_md.json` |
+
+</details>
 
 ## Building
 

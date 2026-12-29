@@ -1,618 +1,448 @@
 package com.chaosthedude.notes.gui;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.DateTimeException;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.DoubleConsumer;
+import java.util.function.DoubleFunction;
+import java.util.function.Supplier;
+import java.util.stream.IntStream;
 
 import com.chaosthedude.notes.Notes;
 import com.chaosthedude.notes.config.NotesConfig;
-import com.chaosthedude.notes.note.Note;
+import com.chaosthedude.notes.note.NoteIndex;
+import com.chaosthedude.notes.note.Obsidian;
+import com.chaosthedude.notes.note.Obsidian.FolderCheck;
+import com.chaosthedude.notes.note.Obsidian.FolderKind;
+import com.chaosthedude.notes.note.Scope;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.gui.components.AbstractWidget;
-import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.MutableComponent;
 
+/** The settings page. Nothing changes until Save is pressed. */
 public class NotesConfigScreen extends Screen {
 
-	private static final int ROW_HEIGHT = 24;
-	private static final int CONTENT_PADDING = 6;
-	private static final String[] FRONTMATTER_VALUES = { "hidden", "collapsed", "expanded" };
-	private static final String[] PINNED_POSITIONS = { "top_left", "top_right", "center_left", "center_right",
-			"bottom_left", "bottom_right" };
+	private enum Tab {
+		GENERAL("general"), OBSIDIAN("vault"), READING("markdown"), PINNED("hud");
+
+		private final Component title;
+
+		Tab(String key) {
+			title = Component.translatable("notes.config.section." + key);
+		}
+	}
+
+	private static final int GREEN = 0xffa5d6a7;
+	private static final int YELLOW = 0xffffe082;
+	private static final int RED = 0xffff7070;
+
+	private static final List<String> FRONTMATTER_VALUES = List.of("hidden", "collapsed", "expanded");
+	private static final List<String> PINNED_POSITIONS = List.of("top_left", "top_right", "center_left", "center_right", "bottom_left", "bottom_right");
+	private static final double[] PERCENT_STEPS = IntStream.rangeClosed(2, 20).mapToDouble(i -> i * 5 / 100.0).toArray();
+	private static final double[] IMAGE_SIZE_STEPS = { 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048 };
+	private static final double[] IMAGE_MEMORY_STEPS = { 4, 8, 16, 32, 64, 128, 256, 512 };
+
+	// Reading folders on every key press could stutter, so wait until typing pauses
+	private static final int CHECK_DELAY_TICKS = 6;
 
 	private final Screen parent;
+	private final NotesConfig.Data saved = NotesConfig.Data.fromCurrent();
+	private final NotesConfig.Data draft = NotesConfig.Data.fromCurrent();
+	private final List<Obsidian.Vault> vaults = Obsidian.findVaults();
 
-	// Draft values: only copied into NotesConfig when the user clicks Save.
-	private String draftDateFormat;
-	private boolean draftUseInGameEditor;
-	private boolean draftUseInGameViewer;
-	private String draftNewNoteExtension;
-	private boolean draftWatchFiles;
-	private String draftVaultPath;
-	private String draftAttachmentsPath;
-	private boolean draftRenderMarkdown;
-	private boolean draftMarkdownInPinnedNote;
-	private String draftFrontmatterDisplay;
-	private boolean draftRenderImages;
-	private boolean draftImagesInPinnedNote;
-	private String draftMaxImageSize;
-	private String draftImageCacheMB;
-	private boolean draftRenderMermaid;
-	private boolean draftMermaidInPinnedNote;
-	private String draftPinnedNotePosition;
-	private String draftPinnedWidthScale;
-	private String draftPinnedHeightScale;
-	private String draftPinnedNoteX;
-	private String draftPinnedNoteY;
+	private Tab tab = Tab.GENERAL;
+	private NotesButton[] tabButtons;
+	private SettingsList list;
+	private EditBox vaultField;
+	private Component error;
 
-	private final List<Row> rows = new ArrayList<>();
-	private final List<AbstractWidget> fixedWidgets = new ArrayList<>();
-	private int scrollOffset;
-	private int maxScroll;
-	private Component errorMessage;
-
-	private int panelX;
-	private int panelWidth;
-	private int labelX;
-	private int labelWidth;
-	private int controlX;
-	private int controlWidth;
-	private int contentTop;
-	private int contentBottom;
-	private int bottomBarY;
-	private int errorY;
-
-	private EditBox dateFormatField;
-	private EditBox vaultPathField;
-	private EditBox attachmentsPathField;
-	private EditBox maxImageSizeField;
-	private EditBox imageCacheMBField;
-	private EditBox pinnedWidthScaleField;
-	private EditBox pinnedHeightScaleField;
-	private EditBox pinnedNoteXField;
-	private EditBox pinnedNoteYField;
-
-	private NotesButton useInGameEditorButton;
-	private NotesButton useInGameViewerButton;
-	private NotesButton newNoteExtensionButton;
-	private NotesButton watchFilesButton;
-	private NotesButton renderMarkdownButton;
-	private NotesButton markdownInPinnedNoteButton;
-	private NotesButton frontmatterDisplayButton;
-	private NotesButton renderImagesButton;
-	private NotesButton imagesInPinnedNoteButton;
-	private NotesButton renderMermaidButton;
-	private NotesButton mermaidInPinnedNoteButton;
-	private NotesButton pinnedNotePositionButton;
+	private FolderCheck vaultCheck;
+	private Component newNotesText;
+	private Component attachmentsText;
+	private int ticksUntilCheck;
 
 	public NotesConfigScreen(Screen parent) {
 		super(Component.translatable("notes.config.title"));
 		this.parent = parent;
-		loadDraftsFromConfig();
-	}
-
-	private void loadDraftsFromConfig() {
-		draftDateFormat = NotesConfig.dateFormat;
-		draftUseInGameEditor = NotesConfig.useInGameEditor;
-		draftUseInGameViewer = NotesConfig.useInGameViewer;
-		draftNewNoteExtension = NotesConfig.newNoteExtension;
-		draftWatchFiles = NotesConfig.watchFiles;
-		draftVaultPath = NotesConfig.vaultPath;
-		draftAttachmentsPath = NotesConfig.attachmentsPath;
-		draftRenderMarkdown = NotesConfig.renderMarkdown;
-		draftMarkdownInPinnedNote = NotesConfig.markdownInPinnedNote;
-		draftFrontmatterDisplay = NotesConfig.frontmatterDisplay;
-		draftRenderImages = NotesConfig.renderImages;
-		draftImagesInPinnedNote = NotesConfig.imagesInPinnedNote;
-		draftMaxImageSize = String.valueOf(NotesConfig.maxImageSize);
-		draftImageCacheMB = String.valueOf(NotesConfig.imageCacheMB);
-		draftRenderMermaid = NotesConfig.renderMermaid;
-		draftMermaidInPinnedNote = NotesConfig.mermaidInPinnedNote;
-		draftPinnedNotePosition = NotesConfig.pinnedNotePosition;
-		draftPinnedWidthScale = String.valueOf(NotesConfig.pinnedWidthScale);
-		draftPinnedHeightScale = String.valueOf(NotesConfig.pinnedHeightScale);
-		draftPinnedNoteX = String.valueOf(NotesConfig.pinnedNoteX);
-		draftPinnedNoteY = String.valueOf(NotesConfig.pinnedNoteY);
 	}
 
 	@Override
 	public void init() {
-		clearWidgets();
-		rows.clear();
-		fixedWidgets.clear();
-		computeGeometry();
-		buildRows();
-		buildFixedButtons();
-		updateLayout();
+		checkFolders();
+		tabButtons = new NotesButton[Tab.values().length];
+		for (Tab each : Tab.values()) {
+			tabButtons[each.ordinal()] = addRenderableWidget(new NotesButton(10, 40 + each.ordinal() * 24, 110, 20, each.title, button -> openTab(each)));
+		}
+		addRenderableWidget(new NotesButton(10, height - 78, 110, 20, Component.translatable("notes.config.resetPage"), button -> resetPage()));
+		addRenderableWidget(new NotesButton(10, height - 54, 110, 20, Component.translatable("notes.save"), button -> save()));
+		addRenderableWidget(new NotesButton(10, height - 30, 110, 20, Component.translatable("gui.cancel"), button -> onClose()));
+		buildList();
 	}
 
-	@Override
-	protected void repositionElements() {
-		rebuildWidgets();
+	private void openTab(Tab newTab) {
+		tab = newTab;
+		buildList();
 	}
 
-	private void computeGeometry() {
-		panelWidth = Math.min(520, Math.max(120, width - 20));
-		panelX = (width - panelWidth) / 2;
-		labelX = panelX + 10;
-		controlWidth = Math.min(200, Math.max(80, panelWidth / 2 - 10));
-		controlX = panelX + panelWidth - 10 - controlWidth;
-		labelWidth = Math.max(30, controlX - labelX - 8);
-		contentTop = 32;
-		bottomBarY = height - 28;
-		errorY = bottomBarY - 14;
-		contentBottom = Math.max(contentTop + ROW_HEIGHT, height - 48);
+	private void buildList() {
+		if (list != null) {
+			removeWidget(list);
+		}
+		for (Tab each : Tab.values()) {
+			tabButtons[each.ordinal()].setMessage(each == tab ? each.title.copy().withColor(YELLOW) : each.title);
+		}
+		list = new SettingsList(minecraft, 130, 40, width - 140, height - 50);
+		switch (tab) {
+			case GENERAL -> buildGeneral();
+			case OBSIDIAN -> buildObsidian();
+			case READING -> buildReading();
+			case PINNED -> buildPinned();
+		}
+		addRenderableWidget(list);
 	}
 
-	private void buildRows() {
-		addSection("notes.config.section.general");
+	// Pages
 
-		dateFormatField = addTextField(Component.translatable("notes.config.dateFormat"), 128);
-		dateFormatField.setValue(draftDateFormat);
-		dateFormatField.setResponder(value -> draftDateFormat = value);
-		addWidgetRow("notes.config.dateFormat", dateFormatField);
+	private void buildGeneral() {
+		addToggle("useInGameViewer", () -> draft.useInGameViewer, on -> draft.useInGameViewer = on);
+		addToggle("useInGameEditor", () -> draft.useInGameEditor, on -> draft.useInGameEditor = on);
+		addToggle("watchFiles", () -> draft.watchFiles, on -> draft.watchFiles = on);
+		addButton("newNoteExtension", () -> Component.literal("." + draft.newNoteExtension),
+				() -> draft.newNoteExtension = "md".equals(draft.newNoteExtension) ? "txt" : "md");
 
-		useInGameEditorButton = addRowButton("notes.config.useInGameEditor", toggleMessage(draftUseInGameEditor), button -> {
-			draftUseInGameEditor = !draftUseInGameEditor;
-			button.setMessage(toggleMessage(draftUseInGameEditor));
-		});
-
-		useInGameViewerButton = addRowButton("notes.config.useInGameViewer", toggleMessage(draftUseInGameViewer), button -> {
-			draftUseInGameViewer = !draftUseInGameViewer;
-			button.setMessage(toggleMessage(draftUseInGameViewer));
-		});
-
-		newNoteExtensionButton = addRowButton("notes.config.newNoteExtension", Component.literal(draftNewNoteExtension), button -> {
-			draftNewNoteExtension = "md".equals(draftNewNoteExtension) ? "txt" : "md";
-			button.setMessage(Component.literal(draftNewNoteExtension));
-		});
-
-		watchFilesButton = addRowButton("notes.config.watchFiles", toggleMessage(draftWatchFiles), button -> {
-			draftWatchFiles = !draftWatchFiles;
-			button.setMessage(toggleMessage(draftWatchFiles));
-		});
-
-		addSection("notes.config.section.vault");
-
-		vaultPathField = addTextField(Component.translatable("notes.config.vaultPath"), 512);
-		vaultPathField.setValue(draftVaultPath);
-		vaultPathField.setResponder(value -> draftVaultPath = value);
-		addWidgetRow("notes.config.vaultPath", vaultPathField);
-
-		attachmentsPathField = addTextField(Component.translatable("notes.config.attachmentsPath"), 512);
-		attachmentsPathField.setValue(draftAttachmentsPath);
-		attachmentsPathField.setResponder(value -> draftAttachmentsPath = value);
-		addWidgetRow("notes.config.attachmentsPath", attachmentsPathField);
-
-		addSection("notes.config.section.markdown");
-
-		renderMarkdownButton = addRowButton("notes.config.renderMarkdown", toggleMessage(draftRenderMarkdown), button -> {
-			draftRenderMarkdown = !draftRenderMarkdown;
-			button.setMessage(toggleMessage(draftRenderMarkdown));
-		});
-
-		markdownInPinnedNoteButton = addRowButton("notes.config.markdownInPinnedNote", toggleMessage(draftMarkdownInPinnedNote), button -> {
-			draftMarkdownInPinnedNote = !draftMarkdownInPinnedNote;
-			button.setMessage(toggleMessage(draftMarkdownInPinnedNote));
-		});
-
-		frontmatterDisplayButton = addRowButton("notes.config.frontmatterDisplay", frontmatterMessage(draftFrontmatterDisplay), button -> {
-			draftFrontmatterDisplay = nextValue(FRONTMATTER_VALUES, draftFrontmatterDisplay);
-			button.setMessage(frontmatterMessage(draftFrontmatterDisplay));
-		});
-
-		renderImagesButton = addRowButton("notes.config.renderImages", toggleMessage(draftRenderImages), button -> {
-			draftRenderImages = !draftRenderImages;
-			button.setMessage(toggleMessage(draftRenderImages));
-		});
-
-		imagesInPinnedNoteButton = addRowButton("notes.config.imagesInPinnedNote", toggleMessage(draftImagesInPinnedNote), button -> {
-			draftImagesInPinnedNote = !draftImagesInPinnedNote;
-			button.setMessage(toggleMessage(draftImagesInPinnedNote));
-		});
-
-		maxImageSizeField = addTextField(Component.translatable("notes.config.maxImageSize"), 64);
-		maxImageSizeField.setValue(draftMaxImageSize);
-		maxImageSizeField.setResponder(value -> draftMaxImageSize = value);
-		addWidgetRow("notes.config.maxImageSize", maxImageSizeField);
-
-		imageCacheMBField = addTextField(Component.translatable("notes.config.imageCacheMB"), 64);
-		imageCacheMBField.setValue(draftImageCacheMB);
-		imageCacheMBField.setResponder(value -> draftImageCacheMB = value);
-		addWidgetRow("notes.config.imageCacheMB", imageCacheMBField);
-
-		renderMermaidButton = addRowButton("notes.config.renderMermaid", toggleMessage(draftRenderMermaid), button -> {
-			draftRenderMermaid = !draftRenderMermaid;
-			button.setMessage(toggleMessage(draftRenderMermaid));
-		});
-
-		mermaidInPinnedNoteButton = addRowButton("notes.config.mermaidInPinnedNote", toggleMessage(draftMermaidInPinnedNote), button -> {
-			draftMermaidInPinnedNote = !draftMermaidInPinnedNote;
-			button.setMessage(toggleMessage(draftMermaidInPinnedNote));
-		});
-
-		addSection("notes.config.section.hud");
-
-		pinnedNotePositionButton = addRowButton("notes.config.pinnedNotePosition", positionMessage(draftPinnedNotePosition), button -> {
-			draftPinnedNotePosition = nextValue(PINNED_POSITIONS, draftPinnedNotePosition);
-			button.setMessage(positionMessage(draftPinnedNotePosition));
-		});
-
-		pinnedWidthScaleField = addTextField(Component.translatable("notes.config.pinnedWidthScale"), 64);
-		pinnedWidthScaleField.setValue(draftPinnedWidthScale);
-		pinnedWidthScaleField.setResponder(value -> draftPinnedWidthScale = value);
-		addWidgetRow("notes.config.pinnedWidthScale", pinnedWidthScaleField);
-
-		pinnedHeightScaleField = addTextField(Component.translatable("notes.config.pinnedHeightScale"), 64);
-		pinnedHeightScaleField.setValue(draftPinnedHeightScale);
-		pinnedHeightScaleField.setResponder(value -> draftPinnedHeightScale = value);
-		addWidgetRow("notes.config.pinnedHeightScale", pinnedHeightScaleField);
-
-		pinnedNoteXField = addTextField(Component.translatable("notes.config.pinnedNoteX"), 64);
-		pinnedNoteXField.setValue(draftPinnedNoteX);
-		pinnedNoteXField.setResponder(value -> draftPinnedNoteX = value);
-		addWidgetRow("notes.config.pinnedNoteX", pinnedNoteXField);
-
-		pinnedNoteYField = addTextField(Component.translatable("notes.config.pinnedNoteY"), 64);
-		pinnedNoteYField.setValue(draftPinnedNoteY);
-		pinnedNoteYField.setResponder(value -> draftPinnedNoteY = value);
-		addWidgetRow("notes.config.pinnedNoteY", pinnedNoteYField);
-
-		addRowButton("notes.config.hudCustomPosition", Component.translatable("notes.config.resetHud"), button -> {
-			draftPinnedNoteX = "-1";
-			draftPinnedNoteY = "-1";
-			if (pinnedNoteXField != null) {
-				pinnedNoteXField.setValue(draftPinnedNoteX);
-			}
-			if (pinnedNoteYField != null) {
-				pinnedNoteYField.setValue(draftPinnedNoteY);
-			}
-		});
+		Component label = label("dateFormat");
+		EditBox field = textBox(label, list.controlWidth(), 128, draft.dateFormat, text -> draft.dateFormat = text.trim());
+		list.add(label, () -> {
+			String example = formatNow(draft.dateFormat);
+			return example != null ? text("dateFormat.example", example) : text("dateFormat.invalid").withColor(RED);
+		}, field);
 	}
 
-	private EditBox addTextField(Component narration, int maxLength) {
+	private void buildObsidian() {
+		list.addText(this::vaultTitle, this::vaultDescription);
+
+		list.addHeading(text("vaults"));
+		if (vaults.isEmpty()) {
+			list.addText(() -> text("vaults.none"), () -> text("vaults.none.description"));
+		}
+		for (Obsidian.Vault vault : vaults) {
+			Component name = Component.literal(vault.name());
+			BooleanSupplier unused = () -> !vault.path().equals(vaultCheck.folder());
+			list.add(name, () -> Component.literal(vault.path().toString()), new SettingButton(list.controlWidth(), name,
+					() -> text(unused.getAsBoolean() ? "vaults.use" : "vaults.inUse"), unused, () -> setVaultPath(vault.path().toString())));
+		}
+
+		Component pathLabel = label("vaultPath");
+		vaultField = textBox(pathLabel, list.wideControlWidth(), 512, draft.vaultPath, text -> {
+			draft.vaultPath = text.trim();
+			ticksUntilCheck = CHECK_DELAY_TICKS;
+		});
+		list.addWide(pathLabel, description("vaultPath"), vaultField);
+		Component disconnectLabel = label("disconnect");
+		list.add(disconnectLabel, description("disconnect"), new SettingButton(list.controlWidth(), disconnectLabel,
+				() -> text("disconnect.button"), () -> !draft.vaultPath.isEmpty(), () -> setVaultPath("")));
+
+		list.addHeading(text("insideVault"));
+		Component newNotesLabel = label("newNoteFolder");
+		list.addWide(newNotesLabel, () -> newNotesText, textBox(newNotesLabel, list.wideControlWidth(), 256, draft.newNoteFolder, text -> {
+			draft.newNoteFolder = text.trim();
+			ticksUntilCheck = CHECK_DELAY_TICKS;
+		}));
+		Component attachmentsLabel = label("attachmentsPath");
+		list.addWide(attachmentsLabel, () -> attachmentsText, textBox(attachmentsLabel, list.wideControlWidth(), 512, draft.attachmentsPath, text -> {
+			draft.attachmentsPath = text.trim();
+			ticksUntilCheck = CHECK_DELAY_TICKS;
+		}));
+
+		list.addHeading(text("help"));
+		for (String topic : List.of("sameFiles", "links", "renaming", "deleting")) {
+			list.addText(() -> text("help." + topic), description("help." + topic));
+		}
+	}
+
+	private void buildReading() {
+		BooleanSupplier markdown = () -> draft.renderMarkdown;
+		BooleanSupplier images = () -> draft.renderMarkdown && draft.renderImages;
+		addToggle("renderMarkdown", markdown, on -> draft.renderMarkdown = on);
+		addButton("frontmatterDisplay", () -> text("frontmatter." + draft.frontmatterDisplay), markdown,
+				() -> draft.frontmatterDisplay = next(FRONTMATTER_VALUES, draft.frontmatterDisplay));
+		addToggle("renderMermaid", () -> draft.renderMermaid, markdown, on -> draft.renderMermaid = on);
+		addToggle("renderImages", () -> draft.renderImages, markdown, on -> draft.renderImages = on);
+		addSlider("maxImageSize", IMAGE_SIZE_STEPS, draft.maxImageSize, size -> text("pixels", (int) size), images, size -> draft.maxImageSize = (int) size);
+		addSlider("imageCacheMB", IMAGE_MEMORY_STEPS, draft.imageCacheMB, size -> text("megabytes", (int) size), images, size -> draft.imageCacheMB = (int) size);
+	}
+
+	private void buildPinned() {
+		addButton("pinnedNotePosition", () -> text(isPinnedNoteMoved() ? "position.custom" : "position." + draft.pinnedNotePosition), () -> {
+			draft.pinnedNotePosition = isPinnedNoteMoved() ? PINNED_POSITIONS.getFirst() : next(PINNED_POSITIONS, draft.pinnedNotePosition);
+			draft.pinnedNoteX = -1.0;
+			draft.pinnedNoteY = -1.0;
+		});
+		addSlider("pinnedWidthScale", PERCENT_STEPS, draft.pinnedWidthScale, NotesConfigScreen::percent, () -> true, scale -> draft.pinnedWidthScale = scale);
+		addSlider("pinnedHeightScale", PERCENT_STEPS, draft.pinnedHeightScale, NotesConfigScreen::percent, () -> true, scale -> draft.pinnedHeightScale = scale);
+		addToggle("markdownInPinnedNote", () -> draft.markdownInPinnedNote, () -> draft.renderMarkdown, on -> draft.markdownInPinnedNote = on);
+		BooleanSupplier markdown = () -> draft.renderMarkdown && draft.markdownInPinnedNote;
+		addToggle("mermaidInPinnedNote", () -> draft.mermaidInPinnedNote, () -> markdown.getAsBoolean() && draft.renderMermaid, on -> draft.mermaidInPinnedNote = on);
+		addToggle("imagesInPinnedNote", () -> draft.imagesInPinnedNote, () -> markdown.getAsBoolean() && draft.renderImages, on -> draft.imagesInPinnedNote = on);
+	}
+
+	private boolean isPinnedNoteMoved() {
+		return draft.pinnedNoteX >= 0 || draft.pinnedNoteY >= 0;
+	}
+
+	// Rows
+
+	private void addToggle(String key, BooleanSupplier value, Consumer<Boolean> set) {
+		addToggle(key, value, () -> true, set);
+	}
+
+	private void addToggle(String key, BooleanSupplier value, BooleanSupplier enabled, Consumer<Boolean> set) {
+		addButton(key, () -> value.getAsBoolean() ? Component.translatable("notes.on").withColor(GREEN) : Component.translatable("notes.off"),
+				enabled, () -> set.accept(!value.getAsBoolean()));
+	}
+
+	private void addButton(String key, Supplier<Component> value, Runnable onPress) {
+		addButton(key, value, () -> true, onPress);
+	}
+
+	private void addButton(String key, Supplier<Component> value, BooleanSupplier enabled, Runnable onPress) {
+		Component label = label(key);
+		list.add(label, description(key), new SettingButton(list.controlWidth(), label, value, enabled, onPress));
+	}
+
+	private void addSlider(String key, double[] steps, double value, DoubleFunction<Component> format, BooleanSupplier enabled, DoubleConsumer set) {
+		Component label = label(key);
+		list.add(label, description(key), new SettingSlider(list.controlWidth(), label, steps, value, format, enabled, set));
+	}
+
+	private EditBox textBox(Component label, int boxWidth, int maxLength, String value, Consumer<String> onChange) {
 		// Needs its real width before setValue(), or it scrolls the text out of view
-		EditBox field = addWidget(new EditBox(font, 0, 0, controlWidth, 20, narration));
-		field.setMaxLength(maxLength);
-		return field;
+		EditBox box = new EditBox(font, 0, 0, boxWidth, 20, label);
+		box.setMaxLength(maxLength);
+		box.setValue(value);
+		box.setResponder(text -> {
+			error = null;
+			onChange.accept(text);
+		});
+		return box;
 	}
 
-	private NotesButton addRowButton(String labelKey, Component message, Consumer<Button> action) {
-		NotesButton button = addWidget(new NotesButton(0, 0, 10, 20, message, action::accept));
-		addWidgetRow(labelKey, button);
-		return button;
+	private static MutableComponent label(String key) {
+		return text(key);
 	}
 
-	private void addWidgetRow(String labelKey, AbstractWidget widget) {
-		rows.add(new Row(Component.translatable(labelKey), false, widget));
+	private static Supplier<Component> description(String key) {
+		Component description = text(key + ".description");
+		return () -> description;
 	}
 
-	private void addSection(String labelKey) {
-		rows.add(new Row(Component.translatable(labelKey), true, null));
+	private static MutableComponent text(String key, Object... args) {
+		return Component.translatable("notes.config." + key, args);
 	}
 
-	private void buildFixedButtons() {
-		int gap = 8;
-		int buttonWidth = Math.max(50, (panelWidth - gap * 2) / 3);
-		int totalWidth = buttonWidth * 3 + gap * 2;
-		int startX = panelX + Math.max(0, (panelWidth - totalWidth) / 2);
-		addFixedButton(startX, buttonWidth, Component.translatable("notes.save"), button -> saveAndClose());
-		addFixedButton(startX + buttonWidth + gap, buttonWidth, Component.translatable("notes.config.resetDefaults"),
-				button -> resetDefaults());
-		addFixedButton(startX + (buttonWidth + gap) * 2, buttonWidth, Component.translatable("gui.cancel"),
-				button -> minecraft.gui.setScreen(parent));
+	private static Component percent(double value) {
+		return Component.literal(Math.round(value * 100) + "%");
 	}
 
-	private void addFixedButton(int x, int buttonWidth, Component message, Consumer<Button> action) {
-		NotesButton button = addWidget(new NotesButton(x, bottomBarY, buttonWidth, 20, message, action::accept));
-		fixedWidgets.add(button);
+	private static String next(List<String> values, String current) {
+		return values.get((values.indexOf(current) + 1) % values.size());
 	}
 
-	private void updateLayout() {
-		int viewportHeight = Math.max(0, contentBottom - contentTop);
-		int totalHeight = CONTENT_PADDING * 2 + rows.size() * ROW_HEIGHT;
-		maxScroll = Math.max(0, totalHeight - viewportHeight);
-		if (scrollOffset < 0) {
-			scrollOffset = 0;
-		} else if (scrollOffset > maxScroll) {
-			scrollOffset = maxScroll;
+	// Obsidian
+
+	private void setVaultPath(String path) {
+		vaultField.setValue(path);
+		checkFolders();
+	}
+
+	/** Looks at the entered folders and prepares the texts about them. */
+	private void checkFolders() {
+		ticksUntilCheck = 0;
+		vaultCheck = Obsidian.check(draft.vaultPath);
+		Path root = isVaultUsable() ? vaultCheck.folder() : null;
+
+		if (root == null) {
+			newNotesText = text("newNoteFolder.noVault");
+		} else if (!draft.newNoteFolder.isEmpty()) {
+			newNotesText = Obsidian.folderInside(root, draft.newNoteFolder) != null
+					? text("newNoteFolder.description") : text("newNoteFolder.invalid").withColor(RED);
+		} else {
+			Path folder = root.relativize(Obsidian.newNoteFolder(root, "", null));
+			newNotesText = folder.toString().isEmpty() ? text("newNoteFolder.top") : text("newNoteFolder.auto", folder.toString());
 		}
 
-		int y = contentTop + CONTENT_PADDING - scrollOffset;
-		for (Row row : rows) {
-			row.y = y;
-			if (row.widget != null) {
-				row.widget.setWidth(controlWidth);
-				row.widget.setX(controlX);
-				int widgetY = y + (ROW_HEIGHT - row.widget.getHeight()) / 2;
-				row.widget.setY(widgetY);
-				boolean fullyVisible = widgetY >= contentTop && widgetY + row.widget.getHeight() <= contentBottom;
-				row.widget.visible = fullyVisible;
-				row.widget.active = fullyVisible;
-				if (!fullyVisible && row.widget.isFocused()) {
-					clearFocus();
-				}
+		if (!draft.attachmentsPath.isEmpty()) {
+			attachmentsText = isFolder(draft.attachmentsPath)
+					? text("attachmentsPath.description") : text("attachmentsPath.invalid").withColor(RED);
+		} else {
+			Path vault = vaultCheck.vault();
+			Path folder = vault != null ? Obsidian.attachmentsFolder(vault) : null;
+			attachmentsText = folder != null ? text("attachmentsPath.auto", vault.relativize(folder).toString()) : text("attachmentsPath.anywhere");
+		}
+	}
+
+	private boolean isVaultUsable() {
+		return switch (vaultCheck.kind()) {
+			case PLAIN, VAULT, INSIDE_VAULT -> true;
+			case NONE, MISSING, TOO_BIG -> false;
+		};
+	}
+
+	private static boolean isFolder(String typed) {
+		Path path = Obsidian.resolvePath(typed);
+		return path != null && Files.isDirectory(path);
+	}
+
+	private Component vaultTitle() {
+		return switch (vaultCheck.kind()) {
+			case NONE -> text("vault.none");
+			case MISSING -> text("vault.missing").withColor(RED);
+			case TOO_BIG -> text("vault.tooBig").withColor(RED);
+			case PLAIN -> text("vault.plain", Obsidian.name(vaultCheck.folder())).withColor(GREEN);
+			case VAULT -> text("vault.vault", Obsidian.name(vaultCheck.folder())).withColor(GREEN);
+			case INSIDE_VAULT -> text("vault.inside", Obsidian.name(vaultCheck.folder()), Obsidian.name(vaultCheck.vault())).withColor(GREEN);
+		};
+	}
+
+	private Component vaultDescription() {
+		if (!isVaultUsable()) {
+			return switch (vaultCheck.kind()) {
+				case MISSING -> text("vault.missing.description");
+				case TOO_BIG -> text("vault.tooBig.description");
+				default -> text("vault.none.description");
+			};
+		}
+		if (!vaultCheck.folder().equals(Scope.getVaultRoot())) {
+			return text("vault.unsaved").withColor(YELLOW);
+		}
+		MutableComponent count = text("vault.count", NoteIndex.INSTANCE.noteCount(vaultCheck.folder()));
+		return vaultCheck.kind() == FolderKind.INSIDE_VAULT ? count.append(" ").append(text("vault.inside.description")) : count;
+	}
+
+	// Saving and leaving
+
+	private void resetPage() {
+		NotesConfig.Data defaults = new NotesConfig.Data();
+		switch (tab) {
+			case GENERAL -> {
+				draft.useInGameViewer = defaults.useInGameViewer;
+				draft.useInGameEditor = defaults.useInGameEditor;
+				draft.watchFiles = defaults.watchFiles;
+				draft.newNoteExtension = defaults.newNoteExtension;
+				draft.dateFormat = defaults.dateFormat;
 			}
-			y += ROW_HEIGHT;
+			case OBSIDIAN -> {
+				draft.vaultPath = defaults.vaultPath;
+				draft.newNoteFolder = defaults.newNoteFolder;
+				draft.attachmentsPath = defaults.attachmentsPath;
+			}
+			case READING -> {
+				draft.renderMarkdown = defaults.renderMarkdown;
+				draft.frontmatterDisplay = defaults.frontmatterDisplay;
+				draft.renderMermaid = defaults.renderMermaid;
+				draft.renderImages = defaults.renderImages;
+				draft.maxImageSize = defaults.maxImageSize;
+				draft.imageCacheMB = defaults.imageCacheMB;
+			}
+			case PINNED -> {
+				draft.pinnedNotePosition = defaults.pinnedNotePosition;
+				draft.pinnedNoteX = defaults.pinnedNoteX;
+				draft.pinnedNoteY = defaults.pinnedNoteY;
+				draft.pinnedWidthScale = defaults.pinnedWidthScale;
+				draft.pinnedHeightScale = defaults.pinnedHeightScale;
+				draft.markdownInPinnedNote = defaults.markdownInPinnedNote;
+				draft.mermaidInPinnedNote = defaults.mermaidInPinnedNote;
+				draft.imagesInPinnedNote = defaults.imagesInPinnedNote;
+			}
+		}
+		error = null;
+		checkFolders();
+		buildList();
+	}
+
+	private void save() {
+		checkFolders();
+		if (formatNow(draft.dateFormat) == null) {
+			showError(Tab.GENERAL, "error.dateFormat");
+			return;
+		}
+		// A folder that was already set may be on a drive that is not connected right now
+		if (!draft.vaultPath.equals(saved.vaultPath) && !isVaultUsable() && vaultCheck.kind() != FolderKind.NONE) {
+			showError(Tab.OBSIDIAN, "error.vaultPath");
+			return;
+		}
+		if (isVaultUsable() && !draft.newNoteFolder.isEmpty() && Obsidian.folderInside(vaultCheck.folder(), draft.newNoteFolder) == null) {
+			showError(Tab.OBSIDIAN, "error.newNoteFolder");
+			return;
+		}
+		if (!draft.attachmentsPath.equals(saved.attachmentsPath) && !draft.attachmentsPath.isEmpty() && !isFolder(draft.attachmentsPath)) {
+			showError(Tab.OBSIDIAN, "error.attachmentsPath");
+			return;
+		}
+
+		NotesConfig.replaceWith(draft);
+		Notes.applyConfigChange();
+		minecraft.gui.setScreen(parent);
+	}
+
+	private void showError(Tab where, String key) {
+		error = text(key);
+		if (tab != where) {
+			openTab(where);
 		}
 	}
 
-	private void setScroll(int newScroll) {
-		int clamped = Math.max(0, Math.min(maxScroll, newScroll));
-		if (clamped != scrollOffset) {
-			scrollOffset = clamped;
-			updateLayout();
+	private static String formatNow(String pattern) {
+		if (pattern.isEmpty()) {
+			return null;
+		}
+		try {
+			return DateTimeFormatter.ofPattern(pattern).format(ZonedDateTime.now());
+		} catch (IllegalArgumentException | DateTimeException e) {
+			return null;
 		}
 	}
 
 	@Override
-	public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
-		if (scrollY != 0.0 && mouseX >= panelX && mouseX < panelX + panelWidth
-				&& mouseY >= contentTop && mouseY <= contentBottom) {
-			if (maxScroll > 0) {
-				setScroll(scrollOffset - (int) Math.round(scrollY * ROW_HEIGHT));
-				return true;
+	public void onClose() {
+		if (draft.sameAs(saved)) {
+			minecraft.gui.setScreen(parent);
+			return;
+		}
+		minecraft.gui.setScreen(new NotesConfirmScreen(discard -> minecraft.gui.setScreen(discard ? parent : this),
+				Component.translatable("notes.confirmDiscard"), title));
+	}
+
+	@Override
+	public void tick() {
+		if (ticksUntilCheck > 0 && --ticksUntilCheck == 0) {
+			checkFolders();
+		}
+		for (SettingsList.Row row : list.children()) {
+			if (row.control() instanceof SettingButton button) {
+				button.refresh();
+			} else if (row.control() instanceof SettingSlider slider) {
+				slider.refresh();
 			}
 		}
-		return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
+		list.refresh();
 	}
 
 	@Override
 	public void extractRenderState(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTicks) {
 		super.extractRenderState(guiGraphics, mouseX, mouseY, partialTicks);
-		guiGraphics.centeredText(font, title, width / 2, 12, 0xffffffff);
-
-		guiGraphics.enableScissor(panelX, contentTop, panelX + panelWidth, contentBottom);
-		for (Row row : rows) {
-			if (row.y + ROW_HEIGHT <= contentTop || row.y >= contentBottom) {
-				continue;
-			}
-			String label = font.plainSubstrByWidth(row.label.getString(), labelWidth);
-			guiGraphics.text(font, label, labelX, row.y + 8, row.section ? 0xFFFFE082 : 0xffffffff, true);
-			if (row.widget != null && row.widget.visible) {
-				row.widget.extractRenderState(guiGraphics, mouseX, mouseY, partialTicks);
-			}
-		}
-		guiGraphics.disableScissor();
-
-		renderScrollbar(guiGraphics);
-
-		if (errorMessage != null) {
-			guiGraphics.centeredText(font, errorMessage, width / 2, errorY, 0xffff5555);
-		}
-
-		for (AbstractWidget widget : fixedWidgets) {
-			widget.extractRenderState(guiGraphics, mouseX, mouseY, partialTicks);
-		}
-	}
-
-	private void renderScrollbar(GuiGraphicsExtractor guiGraphics) {
-		if (maxScroll <= 0) {
-			return;
-		}
-		int trackX = panelX + panelWidth - 4;
-		int trackHeight = contentBottom - contentTop;
-		int thumbHeight = Math.max(16, (int) ((long) trackHeight * trackHeight / (trackHeight + maxScroll)));
-		int thumbY = contentTop + (int) ((long) (trackHeight - thumbHeight) * scrollOffset / maxScroll);
-		guiGraphics.fill(trackX, contentTop, trackX + 3, contentBottom, 0x50000000);
-		guiGraphics.fill(trackX, thumbY, trackX + 3, thumbY + thumbHeight, 0xB0FFFFFF);
-	}
-
-	private void resetDefaults() {
-		draftDateFormat = "M/d/yy h:mm a";
-		draftUseInGameEditor = true;
-		draftUseInGameViewer = true;
-		draftNewNoteExtension = "md";
-		draftWatchFiles = true;
-		draftVaultPath = "";
-		draftAttachmentsPath = "";
-		draftRenderMarkdown = true;
-		draftMarkdownInPinnedNote = true;
-		draftFrontmatterDisplay = "collapsed";
-		draftRenderImages = true;
-		draftImagesInPinnedNote = true;
-		draftMaxImageSize = "256";
-		draftImageCacheMB = "16";
-		draftRenderMermaid = true;
-		draftMermaidInPinnedNote = true;
-		draftPinnedNotePosition = "center_right";
-		draftPinnedWidthScale = "0.2";
-		draftPinnedHeightScale = "1.0";
-		draftPinnedNoteX = "-1.0";
-		draftPinnedNoteY = "-1.0";
-		errorMessage = null;
-		syncWidgetsFromDraft();
-	}
-
-	private void syncWidgetsFromDraft() {
-		setFieldValue(dateFormatField, draftDateFormat);
-		setFieldValue(vaultPathField, draftVaultPath);
-		setFieldValue(attachmentsPathField, draftAttachmentsPath);
-		setFieldValue(maxImageSizeField, draftMaxImageSize);
-		setFieldValue(imageCacheMBField, draftImageCacheMB);
-		setFieldValue(pinnedWidthScaleField, draftPinnedWidthScale);
-		setFieldValue(pinnedHeightScaleField, draftPinnedHeightScale);
-		setFieldValue(pinnedNoteXField, draftPinnedNoteX);
-		setFieldValue(pinnedNoteYField, draftPinnedNoteY);
-
-		setButtonMessage(useInGameEditorButton, toggleMessage(draftUseInGameEditor));
-		setButtonMessage(useInGameViewerButton, toggleMessage(draftUseInGameViewer));
-		setButtonMessage(newNoteExtensionButton, Component.literal(draftNewNoteExtension));
-		setButtonMessage(watchFilesButton, toggleMessage(draftWatchFiles));
-		setButtonMessage(renderMarkdownButton, toggleMessage(draftRenderMarkdown));
-		setButtonMessage(markdownInPinnedNoteButton, toggleMessage(draftMarkdownInPinnedNote));
-		setButtonMessage(frontmatterDisplayButton, frontmatterMessage(draftFrontmatterDisplay));
-		setButtonMessage(renderImagesButton, toggleMessage(draftRenderImages));
-		setButtonMessage(imagesInPinnedNoteButton, toggleMessage(draftImagesInPinnedNote));
-		setButtonMessage(renderMermaidButton, toggleMessage(draftRenderMermaid));
-		setButtonMessage(mermaidInPinnedNoteButton, toggleMessage(draftMermaidInPinnedNote));
-		setButtonMessage(pinnedNotePositionButton, positionMessage(draftPinnedNotePosition));
-	}
-
-	private static void setFieldValue(EditBox field, String value) {
-		if (field != null) {
-			field.setValue(value);
-		}
-	}
-
-	private static void setButtonMessage(NotesButton button, Component message) {
-		if (button != null) {
-			button.setMessage(message);
-		}
-	}
-
-	private void saveAndClose() {
-		String dateFormat = draftDateFormat.trim();
-		if (dateFormat.isEmpty()) {
-			showError("notes.config.error.dateFormat");
-			return;
-		}
-		try {
-			DateTimeFormatter formatter = DateTimeFormatter.ofPattern(dateFormat);
-			formatter.format(ZonedDateTime.now());
-		} catch (IllegalArgumentException | DateTimeException e) {
-			showError("notes.config.error.dateFormat");
-			return;
-		}
-
-		Integer maxImageSize = parseInteger(draftMaxImageSize);
-		if (maxImageSize == null || maxImageSize < 16 || maxImageSize > 2048) {
-			showError("notes.config.error.maxImageSize");
-			return;
-		}
-		Integer imageCacheMB = parseInteger(draftImageCacheMB);
-		if (imageCacheMB == null || imageCacheMB < 1 || imageCacheMB > 512) {
-			showError("notes.config.error.imageCacheMB");
-			return;
-		}
-		Double widthScale = parseFiniteDouble(draftPinnedWidthScale);
-		if (widthScale == null || !(widthScale > 0.0 && widthScale <= 1.0)) {
-			showError("notes.config.error.pinnedWidthScale");
-			return;
-		}
-		Double heightScale = parseFiniteDouble(draftPinnedHeightScale);
-		if (heightScale == null || !(heightScale > 0.0 && heightScale <= 1.0)) {
-			showError("notes.config.error.pinnedHeightScale");
-			return;
-		}
-		Double hudX = parseFiniteDouble(draftPinnedNoteX);
-		if (hudX == null || !(hudX == -1.0 || (hudX >= 0.0 && hudX <= 1.0))) {
-			showError("notes.config.error.pinnedNoteX");
-			return;
-		}
-		Double hudY = parseFiniteDouble(draftPinnedNoteY);
-		if (hudY == null || !(hudY == -1.0 || (hudY >= 0.0 && hudY <= 1.0))) {
-			showError("notes.config.error.pinnedNoteY");
-			return;
-		}
-
-		String vaultPath = draftVaultPath.trim();
-		String attachmentsPath = draftAttachmentsPath.trim();
-		boolean pathsChanged = !Objects.equals(NotesConfig.vaultPath, vaultPath)
-				|| !Objects.equals(NotesConfig.attachmentsPath, attachmentsPath);
-
-		NotesConfig.dateFormat = dateFormat;
-		NotesConfig.useInGameEditor = draftUseInGameEditor;
-		NotesConfig.useInGameViewer = draftUseInGameViewer;
-		NotesConfig.pinnedNotePosition = draftPinnedNotePosition;
-		NotesConfig.pinnedNoteX = hudX;
-		NotesConfig.pinnedNoteY = hudY;
-		NotesConfig.pinnedWidthScale = widthScale;
-		NotesConfig.pinnedHeightScale = heightScale;
-
-		NotesConfig.vaultPath = vaultPath;
-		NotesConfig.attachmentsPath = attachmentsPath;
-		NotesConfig.newNoteExtension = draftNewNoteExtension;
-		NotesConfig.renderMarkdown = draftRenderMarkdown;
-		NotesConfig.markdownInPinnedNote = draftMarkdownInPinnedNote;
-		NotesConfig.renderImages = draftRenderImages;
-		NotesConfig.imagesInPinnedNote = draftImagesInPinnedNote;
-		NotesConfig.maxImageSize = maxImageSize;
-		NotesConfig.imageCacheMB = imageCacheMB;
-		NotesConfig.renderMermaid = draftRenderMermaid;
-		NotesConfig.mermaidInPinnedNote = draftMermaidInPinnedNote;
-		NotesConfig.frontmatterDisplay = draftFrontmatterDisplay;
-		NotesConfig.watchFiles = draftWatchFiles;
-
-		NotesConfig.save();
-		NotesConfig.bumpRevision();
-		Notes.syncWatcherState();
-		if (pathsChanged) {
-			Note.rebuildIndexOnly();
-			Notes.syncWatcherRoots();
-		}
-		if (Notes.pinnedNote != null) {
-			Notes.pinnedNote.invalidateRenderCaches();
-		}
-
-		errorMessage = null;
-		minecraft.gui.setScreen(parent);
-	}
-
-	@Override
-	public void onClose() {
-		minecraft.gui.setScreen(parent);
-	}
-
-	private void showError(String translationKey) {
-		errorMessage = Component.translatable(translationKey);
-	}
-
-	private static Integer parseInteger(String text) {
-		try {
-			return Integer.parseInt(text.trim());
-		} catch (NumberFormatException e) {
-			return null;
-		}
-	}
-
-	private static Double parseFiniteDouble(String text) {
-		try {
-			double value = Double.parseDouble(text.trim());
-			return Double.isFinite(value) ? value : null;
-		} catch (NumberFormatException e) {
-			return null;
-		}
-	}
-
-	private static String nextValue(String[] values, String current) {
-		for (int i = 0; i < values.length; i++) {
-			if (values[i].equals(current)) {
-				return values[(i + 1) % values.length];
-			}
-		}
-		return values[0];
-	}
-
-	private static Component toggleMessage(boolean value) {
-		return Component.translatable(value ? "notes.on" : "notes.off");
-	}
-
-	private static Component frontmatterMessage(String value) {
-		return Component.translatable("notes.config.frontmatter." + value);
-	}
-
-	private static Component positionMessage(String value) {
-		return Component.translatable("notes.config.position." + value);
-	}
-
-	private static final class Row {
-		private final Component label;
-		private final boolean section;
-		private final AbstractWidget widget;
-		private int y;
-
-		private Row(Component label, boolean section, AbstractWidget widget) {
-			this.label = label;
-			this.section = section;
-			this.widget = widget;
+		int center = 130 + (width - 140) / 2;
+		guiGraphics.centeredText(font, title, center, 15, 0xffffffff);
+		if (error != null) {
+			guiGraphics.centeredText(font, error, center, 28, RED);
 		}
 	}
 

@@ -114,7 +114,7 @@ public class NotesListEntry extends ObjectSelectionList.Entry<NotesListEntry> {
 			}
 
 			NotesListEntry.this.mc.gui.setScreen(NotesListEntry.this.parentScreen);
-		}, Component.translatable("notes.confirmDelete"), Component.literal(note.getTitle())));
+		}, NotesConfirmScreen.deleteQuestion(note), Component.literal(note.getTitle())));
 	}
 
 	@Override

@@ -11,11 +11,13 @@ import java.nio.file.Path;
 import java.util.List;
 
 import com.chaosthedude.notes.Notes;
+import com.chaosthedude.notes.config.NotesConfig;
 import com.chaosthedude.notes.gui.EditNoteScreen;
 import com.chaosthedude.notes.gui.NotesConfigScreen;
 import com.chaosthedude.notes.gui.SelectNoteScreen;
 import com.chaosthedude.notes.gui.ViewNoteScreen;
 import com.chaosthedude.notes.note.Note;
+import com.chaosthedude.notes.note.NoteIndex;
 import com.chaosthedude.notes.note.Scope;
 import com.mojang.blaze3d.platform.InputConstants;
 
@@ -41,6 +43,16 @@ public class NotesClientGameTest implements FabricClientGameTest {
 			t.run("browse-and-render", this::browseAndRender);
 			t.run("pinned-hud", this::pinnedHud);
 			t.run("settings-screen", this::settingsScreen);
+			t.run("settings-are-saved", this::settingsAreSaved);
+			t.run("settings-ask-before-discarding", this::settingsAskBeforeDiscarding);
+
+			t.run("connect-a-vault", this::connectAVault);
+			t.run("bad-vault-folder-is-refused", this::badVaultFolderIsRefused);
+			t.run("missing-vault-is-reported", this::missingVaultIsReported);
+			t.run("new-notes-go-to-obsidians-folder", this::newNotesGoToObsidiansFolder);
+			t.run("missing-link-creates-note-in-its-folder", this::missingLinkCreatesNoteInItsFolder);
+			t.run("deleted-note-goes-to-vault-trash", this::deletedNoteGoesToVaultTrash);
+			t.run("plain-folder-has-no-obsidian-button", this::plainFolderHasNoObsidianButton);
 
 			t.run("reload-keeps-note-with-dot-in-title", this::reloadKeepsNoteWithDotInTitle);
 			t.run("change-on-disk-is-noticed-after-retitling", this::changeOnDiskIsNoticedAfterRetitling);
@@ -150,8 +162,186 @@ public class NotesClientGameTest implements FabricClientGameTest {
 
 	private void settingsScreen() {
 		t.open(() -> new NotesConfigScreen(null));
-		t.screenshot("settings");
 		t.checkButtonLayout();
+		t.screenshot("settings-general");
+		t.click("Obsidian");
+		t.screenshot("settings-obsidian");
+		t.click("Reading");
+		t.screenshot("settings-reading");
+		t.click("Pinned Note");
+		t.screenshot("settings-pinned");
+	}
+
+	private void settingsAreSaved() throws IOException {
+		t.open(() -> new NotesConfigScreen(null));
+		t.clickSetting("Edit notes in the game");
+		t.typeSetting("Date format", "yyyy");
+		t.click("Reading");
+		t.clickSetting("Properties");
+		// The middle of eleven steps
+		t.clickSetting("Image quality");
+		t.click("Pinned Note");
+		t.clickSetting("Position");
+		check(NotesConfig.useInGameEditor, "nothing may change before Save");
+		t.click("Save");
+		check(t.screen() == null, "Save should close the page, got " + t.screen());
+		check(!NotesConfig.useInGameEditor, "Edit notes in the game should be off");
+		checkEquals("yyyy", NotesConfig.dateFormat, "date format");
+		checkEquals("expanded", NotesConfig.frontmatterDisplay, "properties");
+		checkEquals(384, NotesConfig.maxImageSize, "image quality");
+		checkEquals("bottom_left", NotesConfig.pinnedNotePosition, "position");
+		check(Files.readString(NotesConfig.getFilePath()).contains("\"maxImageSize\": 384"), "settings should be in the file");
+
+		t.open(() -> new NotesConfigScreen(null));
+		t.click("Reset Page");
+		t.click("Save");
+		check(NotesConfig.useInGameEditor, "Reset Page should reset this page");
+		checkEquals(384, NotesConfig.maxImageSize, "Reset Page should leave the other pages alone");
+	}
+
+	private void settingsAskBeforeDiscarding() {
+		t.open(() -> new NotesConfigScreen(null));
+		t.clickSetting("Live updates");
+		t.press(InputConstants.KEY_ESCAPE);
+		check(t.screen() != null, "Esc threw the changes away without asking");
+		t.click("No");
+		check(t.screen() instanceof NotesConfigScreen, "No should go back to the settings, got " + t.screen());
+		t.click("Cancel");
+		t.click("Yes");
+		check(t.screen() == null, "Yes should close the page, got " + t.screen());
+		check(NotesConfig.watchFiles, "discarded change was kept");
+
+		t.open(() -> new NotesConfigScreen(null));
+		t.press(InputConstants.KEY_ESCAPE);
+		check(t.screen() == null, "Esc should close an unchanged page, got " + t.screen());
+	}
+
+	// Obsidian
+
+	private void makeVault(String appJson) throws IOException {
+		t.write(".obsidian/app.json", appJson);
+	}
+
+	private void useVaultPath(String path) {
+		context.runOnClient(mc -> {
+			NotesConfig.vaultPath = path;
+			NotesConfig.bumpRevision();
+			Notes.applyConfigChange();
+		});
+	}
+
+	/** The whole way a player takes: the vault is found, one click connects it, its notes show up. */
+	private void connectAVault() throws IOException {
+		t.write("home/My Vault/.obsidian/app.json", "{\"newFileLocation\": \"folder\", \"newFileFolderPath\": \"Inbox\", \"attachmentFolderPath\": \"Files\"}");
+		t.write("home/My Vault/Files/readme.txt", "keeps the folder");
+		t.write("home/My Vault/Games/Base plan.md", "walls first");
+		Path vault = t.vault.resolve("home/My Vault");
+		t.write("home/.config/obsidian/obsidian.json", "{\"vaults\": {\"a\": {\"path\": \"" + vault.toString().replace("\\", "\\\\") + "\", \"ts\": 1, \"open\": true}}}");
+		useVaultPath("");
+
+		String home = System.getProperty("user.home");
+		System.setProperty("user.home", t.vault.resolve("home").toString());
+		try {
+			t.open(() -> new SelectNoteScreen(null));
+			t.click("Settings");
+			t.click("Obsidian");
+			check(t.hasSetting("No vault connected"), "status before connecting");
+			t.screenshot("obsidian-1-found");
+			t.clickSetting("My Vault");
+			check(t.hasSetting("Vault: My Vault"), "status after choosing the vault");
+			checkEquals("Empty: the folder set in Obsidian (Inbox).", t.settingText("Folder for new notes"), "new notes");
+			checkEquals("Empty: the folder set in Obsidian (Files).", t.settingText("Folder for images"), "images");
+			t.click("Save");
+		} finally {
+			System.setProperty("user.home", home);
+		}
+		check(t.screen() instanceof SelectNoteScreen, "Save should go back to the note list, got " + t.screen());
+		t.screenshot("obsidian-2-connected");
+		checkEquals(vault.toRealPath(), context.computeOnClient(mc -> Scope.getVaultRoot()), "connected vault");
+		List<String> titles = context.computeOnClient(mc -> Note.getCurrentNotes().stream().map(n -> n.getRelativeFolder() + n.getTitle()).toList());
+		check(titles.contains("Games/Base plan"), "the vault's notes should be listed, got " + titles);
+
+		t.click("Settings");
+		t.click("Obsidian");
+		checkEquals("Connected. Notes found: 2.", t.settingText("Vault: My Vault"), "status once connected");
+		t.screenshot("obsidian-3-status");
+		t.clickSetting("Folder for new notes");
+		t.screenshot("obsidian-4-folders");
+		t.clickSetting("Stop using this folder");
+		t.click("Save");
+		check(context.computeOnClient(mc -> Scope.getVaultRoot()) == null, "Disconnect should stop using the vault");
+		checkEquals("walls first", t.read("home/My Vault/Games/Base plan.md"), "note after disconnecting");
+	}
+
+	private void badVaultFolderIsRefused() {
+		String before = NotesConfig.vaultPath;
+		t.open(() -> new NotesConfigScreen(null));
+		t.click("Obsidian");
+		t.typeSetting("Folder", "/no/such/folder");
+		check(t.hasSetting("Folder not found"), "the page should say that the folder does not exist");
+		t.click("General");
+		t.click("Save");
+		check(t.screen() instanceof NotesConfigScreen, "a folder that does not exist must not be saved");
+		check(t.hasSetting("Folder not found"), "the page with the mistake should open");
+		t.screenshot("settings-bad-folder");
+		checkEquals(before, NotesConfig.vaultPath, "saved folder");
+	}
+
+	/** Without this, notes would quietly go somewhere else while the drive with the vault is not connected. */
+	private void missingVaultIsReported() {
+		useVaultPath(t.vault.resolve("unplugged").toString());
+		check(context.computeOnClient(mc -> Scope.isVaultMissing()), "vault should count as missing");
+		t.open(() -> new SelectNoteScreen(null));
+		t.screenshot("vault-missing");
+		t.click("Settings");
+		t.clickSetting("Live updates");
+		t.click("Save");
+		check(t.screen() instanceof SelectNoteScreen, "other settings can still be saved, got " + t.screen());
+	}
+
+	private void newNotesGoToObsidiansFolder() throws IOException {
+		makeVault("{\"newFileLocation\": \"folder\", \"newFileFolderPath\": \"Inbox\"}");
+		t.open(() -> new SelectNoteScreen(null));
+		t.click("New");
+		t.click("Global");
+		t.clickTitleField();
+		t.type(" v1.2");
+		t.screenshot("editor-new-note-in-vault");
+		t.click("Save");
+		check(t.vaultFiles().contains("Inbox/New Note v1.2.md"), "files: " + t.vaultFiles());
+		check(t.buttonLabel("Open in Obsidian") != null, "a note in a vault should have an Open in Obsidian button");
+		t.checkButtonLayout();
+		t.screenshot("viewer-in-vault");
+	}
+
+	private void missingLinkCreatesNoteInItsFolder() throws IOException {
+		makeVault("{}");
+		Path file = t.write("Home.md", "[[Mobs/Creeper v2.0]]");
+		Note link = context.computeOnClient(mc -> Note.forMissingLink("Mobs/Creeper v2.0", Note.fromPath(file)));
+		t.open(() -> EditNoteScreen.forUnsavedNote(null, link));
+		t.click("Save");
+		check(t.vaultFiles().contains("Mobs/Creeper v2.0.md"), "files: " + t.vaultFiles());
+		check(context.computeOnClient(mc -> NoteIndex.INSTANCE.resolveNote("Mobs/Creeper v2.0")) != null, "the link should lead to the new note");
+	}
+
+	private void deletedNoteGoesToVaultTrash() throws IOException {
+		makeVault("{}");
+		Path file = t.write("Farms/Old plan.md", "maybe later");
+		t.open(() -> new ViewNoteScreen(null, Note.fromPath(file)));
+		t.click("Delete");
+		t.screenshot("delete-in-vault");
+		t.click("Yes");
+		checkEquals("maybe later", t.read(".trash/Old plan.md"), "note in the trash folder");
+		check(!Files.exists(file), "the note should be gone from its folder");
+	}
+
+	private void plainFolderHasNoObsidianButton() throws IOException {
+		Path file = t.write("Plain.md", "text");
+		t.open(() -> new ViewNoteScreen(null, Note.fromPath(file)));
+		check(t.buttonLabel("Open in Obsidian") == null, "Obsidian cannot open notes outside its vaults");
+		t.click("Delete");
+		t.click("Yes");
+		checkEquals(List.of(), t.vaultFiles(), "files after deleting");
 	}
 
 	// Regression tests: each of these lost or hid something the player wrote

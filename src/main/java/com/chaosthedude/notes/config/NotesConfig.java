@@ -36,6 +36,7 @@ public class NotesConfig {
 
 	public static String vaultPath = "";
 	public static String attachmentsPath = "";
+	public static String newNoteFolder = "";
 	public static String newNoteExtension = "md";
 	public static boolean renderMarkdown = true;
 	public static boolean markdownInPinnedNote = true;
@@ -135,6 +136,13 @@ public class NotesConfig {
 		applyData(new Data());
 	}
 
+	/** Uses the given settings from now on and saves them. */
+	public static void replaceWith(Data data) {
+		applyData(data);
+		save();
+		bumpRevision();
+	}
+
 	/**
 	 * Pure normalisation of a persisted custom HUD position. Any negative value
 	 * means "use pinnedNotePosition" and becomes exactly -1.0; values in [0, 1]
@@ -160,6 +168,7 @@ public class NotesConfig {
 
 		vaultPath = data.vaultPath != null ? data.vaultPath.trim() : defaults.vaultPath;
 		attachmentsPath = data.attachmentsPath != null ? data.attachmentsPath.trim() : defaults.attachmentsPath;
+		newNoteFolder = data.newNoteFolder != null ? data.newNoteFolder.trim() : defaults.newNoteFolder;
 		String ext = data.newNoteExtension != null ? data.newNoteExtension.trim().toLowerCase(Locale.ROOT) : defaults.newNoteExtension;
 		if (ext.startsWith(".")) {
 			ext = ext.substring(1);
@@ -219,74 +228,82 @@ public class NotesConfig {
 		return configFilePath;
 	}
 
-	private static class Data {
+	/** The settings as they are written to the file. */
+	public static final class Data {
 		private String dateFormatComment = "The date format used in timestamps. Uses Unicode CLDR syntax.";
-		private String dateFormat = "M/d/yy h:mm a";
+		public String dateFormat = "M/d/yy h:mm a";
 
 		private String useInGameEditorComment = "Determines whether the in-game editor or the system's default program for the file type will be used to edit notes.";
-		private boolean useInGameEditor = true;
+		public boolean useInGameEditor = true;
 
 		private String useInGameViewerComment = "Determines whether the in-game viewer or the system's default program for the file type will be used to view notes.";
-		private boolean useInGameViewer = true;
+		public boolean useInGameViewer = true;
 
 		private String pinnedNotePositionComment = "The HUD position of a pinned note. Values: top_left, top_right, center_left, center_right, bottom_left, bottom_right";
-		private String pinnedNotePosition = "center_right";
+		public String pinnedNotePosition = "center_right";
 
 		private String pinnedNoteXComment = "Custom X position of the pinned note as a fraction of the screen width (0-1, or -1 to use pinnedNotePosition). Drag the note while chat is open to change it.";
-		private Double pinnedNoteX = -1.0;
+		public Double pinnedNoteX = -1.0;
 
 		private String pinnedNoteYComment = "Custom Y position of the pinned note as a fraction of the screen height (0-1, or -1 to use pinnedNotePosition). Drag the note while chat is open to change it.";
-		private Double pinnedNoteY = -1.0;
+		public Double pinnedNoteY = -1.0;
 
 		private String pinnedWidthScaleComment = "The exact width of a pinned note as a fraction of the screen's width. Can also be changed by dragging the sidebar edge while chat is open.";
-		private double pinnedWidthScale = 0.2;
+		public double pinnedWidthScale = 0.2;
 
 		private String pinnedHeightScaleComment = "The maximum percentage of the screen's display height that a pinned note can take up. Can also be changed by dragging the sidebar edge while chat is open.";
-		private double pinnedHeightScale = 1.0;
+		public double pinnedHeightScale = 1.0;
 
 		private String vaultPathComment = "Absolute path to an Obsidian vault (or Markdown folder). When set and valid, replaces the Global scope recursively.";
-		private String vaultPath = "";
+		public String vaultPath = "";
 
 		private String attachmentsPathComment = "Optional absolute path to an Obsidian attachments folder. Leave empty to auto-detect from .obsidian/app.json when vaultPath is inside an Obsidian vault.";
-		private String attachmentsPath = "";
+		public String attachmentsPath = "";
+
+		private String newNoteFolderComment = "Folder for new Global notes, relative to vaultPath. Leave empty to use the vault's own 'Default location for new notes' setting.";
+		public String newNoteFolder = "";
 
 		private String newNoteExtensionComment = "File extension for newly created notes ('md' or 'txt').";
-		private String newNoteExtension = "md";
+		public String newNoteExtension = "md";
 
 		private String renderMarkdownComment = "Render Obsidian-flavored Markdown in the note viewer and editor preview.";
-		private boolean renderMarkdown = true;
+		public boolean renderMarkdown = true;
 
 		private String markdownInPinnedNoteComment = "Render Markdown formatting in the pinned HUD note.";
-		private boolean markdownInPinnedNote = true;
+		public boolean markdownInPinnedNote = true;
 
 		private String renderImagesComment = "Render embedded local images in the note viewer.";
-		private boolean renderImages = true;
+		public boolean renderImages = true;
 
 		private String imagesInPinnedNoteComment = "Render embedded local images in the pinned HUD note.";
-		private boolean imagesInPinnedNote = true;
+		public boolean imagesInPinnedNote = true;
 
 		private String maxImageSizeComment = "Maximum pixel dimension (width or height) to downscale loaded note images to.";
-		private int maxImageSize = 256;
+		public int maxImageSize = 256;
 
 		private String imageCacheMBComment = "Maximum texture cache memory budget in megabytes for rendered note images.";
-		private int imageCacheMB = 16;
+		public int imageCacheMB = 16;
 
 		private String renderMermaidComment = "Render Mermaid diagrams (flowchart, sequenceDiagram, stateDiagram, erDiagram, journey, mindmap, architecture, pie) in the note viewer.";
-		private boolean renderMermaid = true;
+		public boolean renderMermaid = true;
 
 		private String mermaidInPinnedNoteComment = "Render Mermaid diagrams in the pinned HUD note.";
-		private boolean mermaidInPinnedNote = true;
+		public boolean mermaidInPinnedNote = true;
 
 		private String frontmatterDisplayComment = "How YAML frontmatter is displayed: 'hidden', 'collapsed', or 'expanded'.";
-		private String frontmatterDisplay = "collapsed";
+		public String frontmatterDisplay = "collapsed";
 
 		private String watchFilesComment = "Watch note directories, the Obsidian vault, and notes_md.json for live hot-reload.";
-		private boolean watchFiles = true;
+		public boolean watchFiles = true;
 
-		private Data() {
+		public Data() {
 		}
 
-		private static Data fromCurrent() {
+		public boolean sameAs(Data other) {
+			return GSON.toJson(this).equals(GSON.toJson(other));
+		}
+
+		public static Data fromCurrent() {
 			Data data = new Data();
 			data.dateFormat = NotesConfig.dateFormat;
 			data.useInGameEditor = NotesConfig.useInGameEditor;
@@ -298,6 +315,7 @@ public class NotesConfig {
 			data.pinnedHeightScale = NotesConfig.pinnedHeightScale;
 			data.vaultPath = NotesConfig.vaultPath;
 			data.attachmentsPath = NotesConfig.attachmentsPath;
+			data.newNoteFolder = NotesConfig.newNoteFolder;
 			data.newNoteExtension = NotesConfig.newNoteExtension;
 			data.renderMarkdown = NotesConfig.renderMarkdown;
 			data.markdownInPinnedNote = NotesConfig.markdownInPinnedNote;

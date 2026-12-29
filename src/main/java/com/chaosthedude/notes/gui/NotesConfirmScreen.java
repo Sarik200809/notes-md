@@ -21,6 +21,10 @@ public class NotesConfirmScreen extends ConfirmScreen {
 		this.editedNote = editedNote;
 	}
 
+	public static Component deleteQuestion(Note note) {
+		return Component.translatable(note.isDeletedToTrash() ? "notes.confirmTrash" : "notes.confirmDelete");
+	}
+
 	public Note getEditedNote() {
 		return editedNote;
 	}

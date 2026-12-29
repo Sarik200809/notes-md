@@ -44,13 +44,13 @@ public class Notes implements ClientModInitializer {
 
 	private static KeyMapping openNotes;
 	private static NotesWatcher watcher;
-	private static String lastVaultPath = "";
+	private static String lastFolders = "";
 	private static long lastImageLoadGeneration = -1L;
 
 	@Override
 	public void onInitializeClient() {
 		NotesConfig.load();
-		lastVaultPath = NotesConfig.vaultPath;
+		lastFolders = configuredFolders();
 
 		openNotes = KeyMappingHelper.registerKeyMapping(new KeyMapping(
 				"key.openNotes",
@@ -67,6 +67,8 @@ public class Notes implements ClientModInitializer {
 			syncWatcherState();
 			if (NotesConfig.isFileBroken()) {
 				NotesToast.configBroken();
+			} else if (Scope.isVaultMissing()) {
+				NotesToast.vaultMissing();
 			}
 		});
 
@@ -112,6 +114,29 @@ public class Notes implements ClientModInitializer {
 		if (watcher != null && path != null) {
 			watcher.recordSelfWrite(path, mtimeMillis, size);
 		}
+	}
+
+	/**
+	 * Brings everything in line with changed settings.
+	 *
+	 * @return true if the notes now come from other folders
+	 */
+	public static boolean applyConfigChange() {
+		String folders = configuredFolders();
+		boolean foldersChanged = !folders.equals(lastFolders);
+		if (foldersChanged) {
+			lastFolders = folders;
+			Note.rebuildIndexOnly();
+		}
+		syncWatcherState();
+		if (pinnedNote != null) {
+			pinnedNote.invalidateRenderCaches();
+		}
+		return foldersChanged;
+	}
+
+	private static String configuredFolders() {
+		return NotesConfig.vaultPath + "\n" + NotesConfig.attachmentsPath;
 	}
 
 	public static void syncWatcherState() {
@@ -234,16 +259,7 @@ public class Notes implements ClientModInitializer {
 
 		if (configChanged) {
 			if (NotesConfig.reload()) {
-				String newVault = NotesConfig.vaultPath != null ? NotesConfig.vaultPath : "";
-				if (!newVault.equals(lastVaultPath)) {
-					lastVaultPath = newVault;
-					Note.rebuildIndexOnly();
-					needListRefresh = true;
-				}
-				syncWatcherState();
-				if (pinnedNote != null) {
-					pinnedNote.invalidateRenderCaches();
-				}
+				needListRefresh |= applyConfigChange();
 				Screen screen = client.gui.screen();
 				if (screen instanceof ViewNoteScreen v) {
 					v.onNoteChangedExternally();

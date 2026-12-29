@@ -11,6 +11,7 @@ import java.util.stream.Stream;
 
 import com.chaosthedude.notes.Notes;
 import com.chaosthedude.notes.config.NotesConfig;
+import com.chaosthedude.notes.gui.SettingsList;
 import com.chaosthedude.notes.note.Note;
 import com.mojang.blaze3d.platform.InputConstants;
 
@@ -147,6 +148,59 @@ final class GameTestHelper {
 	/** Clicks the visible button whose label starts with {@code label}. */
 	void click(String label) {
 		clickWidget("button \"" + label + "\"", mc -> findButton(mc, label));
+	}
+
+	private static SettingsList.Row settingRow(Minecraft mc, String label) {
+		for (GuiEventListener child : mc.gui.screen().children()) {
+			if (child instanceof SettingsList list) {
+				for (SettingsList.Row row : list.children()) {
+					if (row.label().equals(label)) {
+						return row;
+					}
+				}
+			}
+		}
+		throw new AssertionError("no setting \"" + label + "\" on " + mc.gui.screen());
+	}
+
+	/** Explanation shown below the name of a setting. */
+	String settingText(String label) {
+		return context.computeOnClient(mc -> settingRow(mc, label).description());
+	}
+
+	private void scrollToSetting(String label) {
+		context.runOnClient(mc -> {
+			for (GuiEventListener child : mc.gui.screen().children()) {
+				if (child instanceof SettingsList list) {
+					list.scrollTo(settingRow(mc, label));
+				}
+			}
+		});
+		context.waitTicks(2);
+	}
+
+	/** Clicks the middle of a setting's control. */
+	void clickSetting(String label) {
+		scrollToSetting(label);
+		clickWidget("setting \"" + label + "\"", mc -> settingRow(mc, label).control());
+	}
+
+	/** Replaces the text of a setting with real key presses. */
+	void typeSetting(String label, String text) {
+		clickSetting(label);
+		context.runOnClient(mc -> ((EditBox) settingRow(mc, label).control()).setValue(""));
+		type(text);
+		context.waitTicks(10);
+	}
+
+	boolean hasSetting(String label) {
+		return context.computeOnClient(mc -> {
+			try {
+				return settingRow(mc, label) != null;
+			} catch (AssertionError e) {
+				return false;
+			}
+		});
 	}
 
 	/** Puts the cursor at the end of the title. */

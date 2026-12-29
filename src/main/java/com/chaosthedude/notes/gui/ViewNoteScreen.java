@@ -1,6 +1,5 @@
 package com.chaosthedude.notes.gui;
 
-import java.io.File;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -29,6 +28,7 @@ public class ViewNoteScreen extends Screen {
 	private NotesButton editButton;
 	private NotesButton deleteButton;
 	private NotesButton pinButton;
+	private NotesButton obsidianButton;
 	private NotesButton doneButton;
 	private MarkdownView markdownView;
 
@@ -70,6 +70,9 @@ public class ViewNoteScreen extends Screen {
 		}
 		if (pinButton != null) {
 			pinButton.setMessage(isPinned() ? Component.translatable("notes.unpin") : Component.translatable("notes.pin"));
+		}
+		if (obsidianButton != null) {
+			obsidianButton.visible = Scope.getObsidianVault(note.getDiskPath()) != null;
 		}
 	}
 
@@ -147,10 +150,7 @@ public class ViewNoteScreen extends Screen {
 
 		// Missing target -> open a new, unsaved note in the editor. Saving it creates
 		// the file; cancelling leaves the vault untouched.
-		Scope targetScope = note.getScope() != null ? note.getScope() : Scope.GLOBAL;
-		File targetDir = targetScope.getCurrentSaveDirectory();
-		Note created = new Note(target, "", targetScope, targetDir, NotesConfig.newNoteExtension);
-		minecraft.gui.setScreen(EditNoteScreen.forUnsavedNote(this, created));
+		minecraft.gui.setScreen(EditNoteScreen.forUnsavedNote(this, Note.forMissingLink(target, note)));
 	}
 
 	private void goBack() {
@@ -185,6 +185,9 @@ public class ViewNoteScreen extends Screen {
 		backButton = addRenderableWidget(new NotesButton(10, 125, 110, 20, Component.translatable("notes.back"), (onPress) -> {
 			goBack();
 		}));
+		obsidianButton = addRenderableWidget(new NotesButton(10, 150, 110, 20, Component.translatable("notes.openInObsidian"), (onPress) -> {
+			note.openInObsidian();
+		}));
 		doneButton = addRenderableWidget(new NotesButton(10, height - 30, 110, 20, Component.translatable("gui.done"), (onPress) -> {
 			minecraft.gui.setScreen(parentScreen);
 		}));
@@ -212,7 +215,7 @@ public class ViewNoteScreen extends Screen {
 			}
 
 			ViewNoteScreen.this.minecraft.gui.setScreen(parentScreen);
-		}, Component.translatable("notes.confirmDelete"), Component.literal(note.getTitle())));
+		}, NotesConfirmScreen.deleteQuestion(note), Component.literal(note.getTitle())));
 	}
 
 }

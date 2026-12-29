@@ -1,5 +1,7 @@
 package com.chaosthedude.notes.gui;
 
+import com.chaosthedude.notes.note.Scope;
+
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.resources.language.I18n;
@@ -17,6 +19,7 @@ public class SelectNoteScreen extends Screen {
 	private NotesButton settingsButton;
 	private NotesButton cancelButton;
 	private NotesList selectionList;
+	private boolean vaultMissing;
 
 	public SelectNoteScreen(Screen prevScreen) {
 		super(Component.translatable("notes.selectNote"));
@@ -26,6 +29,7 @@ public class SelectNoteScreen extends Screen {
 	@Override
 	public void init() {
 		setupButtons();
+		vaultMissing = Scope.isVaultMissing();
 		selectionList = addRenderableWidget(new NotesList(this, minecraft, 130, 40, width - 140, height - 50, 40));
 	}
 
@@ -33,6 +37,9 @@ public class SelectNoteScreen extends Screen {
 	public void extractRenderState(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTicks) {
 		super.extractRenderState(guiGraphics, mouseX, mouseY, partialTicks);
 		guiGraphics.centeredText(font, I18n.get("notes.selectNote"), 130 + ((width - 140) / 2), 15, 0xffffffff);
+		if (vaultMissing) {
+			guiGraphics.centeredText(font, Component.translatable("notes.vaultMissing"), 130 + ((width - 140) / 2), 27, 0xffff7070);
+		}
 	}
 
 	@Override

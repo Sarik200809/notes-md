@@ -26,6 +26,9 @@ public class NotesButton extends Button {
 
 			guiGraphics.fill(getX(), getY(), getX() + getWidth(), getY() + getHeight(), color / 2 << 24);
 			guiGraphics.centeredText(mc.font, getMessage(), getX() + getWidth() / 2, getY() + (getHeight() - 8) / 2, 0xffffffff);
+			if (isFocused() && mc.getLastInputType().isKeyboard()) {
+				guiGraphics.outline(getX(), getY(), getWidth(), getHeight(), 0xffffffff);
+			}
 		}
 	}
 

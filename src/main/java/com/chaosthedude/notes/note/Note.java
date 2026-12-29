@@ -99,7 +99,7 @@ public class Note {
 		this.rawText = text != null ? text : "";
 		this.bodyLoaded = true;
 		this.scope = scope != null ? scope : Scope.GLOBAL;
-		this.saveDir = customSaveDir != null ? customSaveDir : this.scope.getCurrentSaveDirectory();
+		this.saveDir = customSaveDir != null ? customSaveDir : this.scope.getNewNoteDirectory(null);
 		this.extension = normalizeExtension(extension);
 		this.previewSource = extractPreviewSnippet(this.rawText);
 		this.lastModified = System.currentTimeMillis();
@@ -228,7 +228,7 @@ public class Note {
 		if (newScope != null && newScope != this.scope) {
 			this.scope = newScope;
 			// Going back to the scope the note came from also goes back to its own folder
-			this.saveDir = diskFile != null && diskScope == newScope ? diskFile.getParentFile() : this.scope.getCurrentSaveDirectory();
+			this.saveDir = diskFile != null && diskScope == newScope ? diskFile.getParentFile() : this.scope.getNewNoteDirectory(null);
 			this.relativeFolder = computeRelativeFolder(this.saveDir, this.scope);
 			updateSaveFile();
 		} else if (this.scope == null) {
@@ -389,7 +389,7 @@ public class Note {
 
 	public void updateSaveDir() {
 		if (scope != null) {
-			saveDir = scope.getCurrentSaveDirectory();
+			saveDir = scope.getNewNoteDirectory(null);
 		} else {
 			catchNullScope();
 		}
@@ -615,9 +615,52 @@ public class Note {
 		if (isPinned()) {
 			Notes.pinnedNote = null;
 		}
-		if (diskFile != null && diskFile.delete()) {
+		if (diskFile != null && deleteFile()) {
 			NoteIndex.INSTANCE.removeFile(diskPath);
 		}
+	}
+
+	private boolean deleteFile() {
+		Path vault = trashVault();
+		if (vault == null) {
+			return diskFile.delete();
+		}
+		try {
+			Obsidian.moveToTrash(vault, diskFile.toPath());
+			return true;
+		} catch (IOException e) {
+			Notes.LOGGER.error("Failed to move {} to the vault's trash folder", diskFile, e);
+			return false;
+		}
+	}
+
+	/** True when deleting this note only moves it to the vault's trash folder. */
+	public boolean isDeletedToTrash() {
+		return trashVault() != null;
+	}
+
+	private Path trashVault() {
+		Path vault = Scope.getObsidianVault(diskPath);
+		return Obsidian.keepsDeletedNotes(vault) ? vault : null;
+	}
+
+	/** Opens the note in Obsidian. Only does something for notes inside an Obsidian vault. */
+	public void openInObsidian() {
+		if (Scope.getObsidianVault(diskPath) != null) {
+			Blaze3D.openUri(Obsidian.openUri(diskPath));
+		}
+	}
+
+	/** A new, unsaved note for a link that points to a note that does not exist yet. */
+	public static Note forMissingLink(String link, Note from) {
+		Scope scope = from.scope != null ? from.scope : Scope.GLOBAL;
+		Path current = from.diskPath != null ? from.diskPath.getParent() : null;
+		Path newNotes = scope.getNewNoteDirectory(current).toPath();
+		// Outside a vault the game only lists the top folder, so a folder in the link is left out
+		Path root = scope == Scope.GLOBAL ? Scope.getVaultRoot() : null;
+		Obsidian.LinkTarget target = Obsidian.linkTarget(link, root != null ? root : newNotes, current, newNotes);
+		File folder = (root != null ? target.folder() : newNotes).toFile();
+		return new Note(target.title(), "", scope, folder, NotesConfig.newNoteExtension);
 	}
 
 	public void catchNullScope() {
@@ -715,6 +758,7 @@ public class Note {
 	 * half-built index. Kept synchronous on purpose - off-thread swaps would race with watcher updates.
 	 */
 	public static void rebuildIndexOnly() {
+		Scope.forgetAttachmentsRoot();
 		NoteIndex.INSTANCE.replaceFrom(indexFromRoots(currentIndexWalkRoots()));
 	}
 
@@ -907,7 +951,11 @@ public class Note {
 		for (char c : SharedConstants.ILLEGAL_FILE_CHARACTERS) {
 			s = s.replace(c, '_');
 		}
-		s = s.replaceAll("[\\./\"]", "_");
+		s = s.replaceAll("[\\\\/\"]", "_");
+		// Files that start with a dot are hidden
+		if (s.startsWith(".")) {
+			s = "_" + s.substring(1);
+		}
 		if (s.isEmpty()) {
 			s = "New Note";
 		}

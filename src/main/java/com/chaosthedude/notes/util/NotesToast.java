@@ -24,6 +24,10 @@ public final class NotesToast {
 		show(Component.translatable("notes.configBroken"), Component.translatable("notes.configBroken.detail"));
 	}
 
+	public static void vaultMissing() {
+		show(Component.translatable("notes.vaultMissing"), Component.translatable("notes.vaultMissing.detail"));
+	}
+
 	private static void show(Component title, Component message) {
 		Minecraft mc = Minecraft.getInstance();
 		if (mc != null && mc.gui != null) {

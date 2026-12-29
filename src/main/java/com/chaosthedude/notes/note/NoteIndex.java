@@ -263,6 +263,19 @@ public class NoteIndex {
 		return count;
 	}
 
+	/** Number of notes in a folder and its subfolders. */
+	public synchronized int noteCount(Path folder) {
+		int count = 0;
+		for (List<Path> list : notesByBase.values()) {
+			for (Path note : list) {
+				if (note.startsWith(folder)) {
+					count++;
+				}
+			}
+		}
+		return count;
+	}
+
 	private Path tryResolveRelativeNote(Path baseDir, String cleaned) {
 		try {
 			Path candidate = baseDir.resolve(cleaned).normalize();
