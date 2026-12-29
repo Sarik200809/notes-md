@@ -1,5 +1,6 @@
 package com.chaosthedude.notes.gui;
 
+import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.DateTimeException;
@@ -131,12 +132,14 @@ public class NotesConfigScreen extends Screen {
 
 		list.addHeading(text("vaults"));
 		if (vaults.isEmpty()) {
-			list.addText(() -> text("vaults.none"), () -> text("vaults.none.description"));
+			list.addText(() -> text(vaultCheck.vault() != null ? "vaults.noOthers" : "vaults.none"),
+					() -> text(vaultCheck.vault() != null ? "vaults.noOthers.description" : "vaults.none.description"));
 		}
 		for (Obsidian.Vault vault : vaults) {
 			Component name = Component.literal(vault.name());
 			BooleanSupplier unused = () -> !vault.path().equals(vaultCheck.folder());
-			list.add(name, () -> Component.literal(vault.path().toString()), new SettingButton(list.controlWidth(), name,
+			Component folder = Component.literal(shortened(Obsidian.displayPath(vault.path()), list.textWidth()));
+			list.add(name, () -> folder, new SettingButton(list.controlWidth(), name,
 					() -> text(unused.getAsBoolean() ? "vaults.use" : "vaults.inUse"), unused, () -> setVaultPath(vault.path().toString())));
 		}
 
@@ -257,6 +260,20 @@ public class NotesConfigScreen extends Screen {
 	}
 
 	// Obsidian
+
+	/** Leaves out the first folders of a path that does not fit on one line. */
+	private String shortened(String path, int maxWidth) {
+		String text = path;
+		int start = 0;
+		while (font.width(text) > maxWidth) {
+			start = path.indexOf(File.separatorChar, start + 1);
+			if (start < 0) {
+				return text;
+			}
+			text = "..." + path.substring(start);
+		}
+		return text;
+	}
 
 	private void setVaultPath(String path) {
 		vaultField.setValue(path);

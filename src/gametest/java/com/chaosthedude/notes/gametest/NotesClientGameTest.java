@@ -246,6 +246,7 @@ public class NotesClientGameTest implements FabricClientGameTest {
 			t.click("Settings");
 			t.click("Obsidian");
 			check(t.hasSetting("No vault connected"), "status before connecting");
+			checkEquals("~" + File.separator + "My Vault", t.settingText("My Vault"), "folder of the found vault");
 			t.screenshot("obsidian-1-found");
 			t.clickSetting("My Vault");
 			check(t.hasSetting("Vault: My Vault"), "status after choosing the vault");
@@ -264,6 +265,7 @@ public class NotesClientGameTest implements FabricClientGameTest {
 		t.click("Settings");
 		t.click("Obsidian");
 		checkEquals("Connected. Notes found: 2.", t.settingText("Vault: My Vault"), "status once connected");
+		check(t.hasSetting("No other vaults found"), "a connected vault should not be followed by \"No vaults found\"");
 		t.screenshot("obsidian-3-status");
 		t.clickSetting("Folder for new notes");
 		t.screenshot("obsidian-4-folders");

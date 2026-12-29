@@ -94,6 +94,8 @@
     "notes.config.vaults": "Your vaults",
     "notes.config.vaults.none": "No vaults found",
     "notes.config.vaults.none.description": "Open your vault in Obsidian once, or enter its folder below.",
+    "notes.config.vaults.noOthers": "No other vaults found",
+    "notes.config.vaults.noOthers.description": "Vaults you have opened in Obsidian are listed here.",
     "notes.config.vaults.use": "Use",
     "notes.config.vaults.inUse": "In use",
     "notes.config.vaultPath": "Folder",

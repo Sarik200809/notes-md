@@ -41,6 +41,11 @@ public class SettingsList extends ContainerObjectSelectionList<SettingsList.Row>
 		return getRowWidth() - PADDING * 2;
 	}
 
+	/** Width of the text next to a control. */
+	public int textWidth() {
+		return wideControlWidth() - controlWidth() - PADDING;
+	}
+
 	/** A control next to its name and explanation. */
 	public void add(Component label, Supplier<Component> description, AbstractWidget control) {
 		addRow(new Row(() -> label, description, control, false));
@@ -144,7 +149,7 @@ public class SettingsList extends ContainerObjectSelectionList<SettingsList.Row>
 		}
 
 		private void wrapText() {
-			int width = wideControlWidth() - (control != null && !wide ? controlWidth() + PADDING : 0);
+			int width = control != null && !wide ? textWidth() : wideControlWidth();
 			labelLines = font.split(label.get(), width);
 			descriptionLines = description != null ? font.split(description.get(), width) : List.of();
 		}

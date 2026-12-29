@@ -143,6 +143,15 @@ public final class Obsidian {
 		}
 	}
 
+	/** A folder as text, with ~ for the home folder. */
+	public static String displayPath(Path folder) {
+		Path home = home() != null ? FileUtils.canonicalize(home()) : null;
+		if (home == null || home.getParent() == null || folder.equals(home) || !folder.startsWith(home)) {
+			return folder.toString();
+		}
+		return Path.of("~").resolve(home.relativize(folder)).toString();
+	}
+
 	private static Path home() {
 		String home = System.getProperty("user.home");
 		return home != null && !home.isEmpty() ? Path.of(home) : null;
