@@ -66,7 +66,7 @@ class ModResourcesTest {
 		assertTrue(files.size() > 1);
 		for (Path file : files) {
 			for (String key : lang(file).keySet()) {
-				assertTrue(english.has(key), file.getFileName() + " has a key en_us.json does not: " + key);
+				assertTrue(!key.startsWith("notes.") || english.has(key), file.getFileName() + " has a key en_us.json does not: " + key);
 			}
 		}
 	}

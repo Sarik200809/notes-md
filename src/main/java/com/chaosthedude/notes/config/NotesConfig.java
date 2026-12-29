@@ -19,6 +19,8 @@ import net.fabricmc.loader.api.FabricLoader;
 public class NotesConfig {
 
 	private static Path configFilePath;
+	// The file on disk has a mistake in it and must not be replaced without a backup
+	private static boolean fileBroken;
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 	private static final AtomicLong CONFIG_REVISION = new AtomicLong(0);
 
@@ -31,7 +33,6 @@ public class NotesConfig {
 	public static double pinnedNoteY = -1.0;
 	public static double pinnedWidthScale = 0.2;
 	public static double pinnedHeightScale = 1.0;
-	public static boolean wrapNote = true;
 
 	public static String vaultPath = "";
 	public static String attachmentsPath = "";
@@ -59,7 +60,10 @@ public class NotesConfig {
 		Path path = getFilePath();
 		migrateLegacyIfNeeded(path, path.resolveSibling("notes.json"));
 		readFromDisk();
-		save();
+		if (!fileBroken) {
+			// Adds options that are missing from the file
+			save();
+		}
 		CONFIG_REVISION.incrementAndGet();
 	}
 
@@ -101,8 +105,14 @@ public class NotesConfig {
 		return ok;
 	}
 
+	/** True when the settings file could not be read; the settings in memory are then not the player's own. */
+	public static boolean isFileBroken() {
+		return fileBroken;
+	}
+
 	private static boolean readFromDisk() {
 		Path path = getFilePath();
+		fileBroken = false;
 		if (!Files.exists(path)) {
 			return false;
 		}
@@ -114,7 +124,8 @@ public class NotesConfig {
 			applyData(data);
 			return true;
 		} catch (IOException | JsonParseException e) {
-			Notes.LOGGER.warn("Failed to read config {}: {}", path, e.getMessage());
+			Notes.LOGGER.warn("Failed to read config {}, leaving the file as it is: {}", path, e.getMessage());
+			fileBroken = true;
 			return false;
 		}
 	}
@@ -146,7 +157,6 @@ public class NotesConfig {
 		pinnedNoteY = normalizePosition(data.pinnedNoteY, defaults.pinnedNoteY);
 		pinnedWidthScale = data.pinnedWidthScale > 0.0 ? data.pinnedWidthScale : defaults.pinnedWidthScale;
 		pinnedHeightScale = data.pinnedHeightScale > 0.0 ? data.pinnedHeightScale : defaults.pinnedHeightScale;
-		wrapNote = data.wrapNote;
 
 		vaultPath = data.vaultPath != null ? data.vaultPath.trim() : defaults.vaultPath;
 		attachmentsPath = data.attachmentsPath != null ? data.attachmentsPath.trim() : defaults.attachmentsPath;
@@ -173,6 +183,10 @@ public class NotesConfig {
 	public static void save() {
 		Path path = getFilePath();
 		try {
+			if (fileBroken) {
+				backUpBrokenFile(path);
+				fileBroken = false;
+			}
 			String json = GSON.toJson(Data.fromCurrent());
 			Path canonicalPath = FileUtils.writeStringAtomic(path, json);
 			if (canonicalPath != null) {
@@ -183,6 +197,19 @@ public class NotesConfig {
 		} catch (IOException e) {
 			Notes.LOGGER.error("Failed to save config {}", path, e);
 		}
+	}
+
+	/** Copies the file to the first free name of the form notes_md.json.broken, notes_md.json.broken2, ... */
+	private static void backUpBrokenFile(Path path) throws IOException {
+		if (!Files.exists(path)) {
+			return;
+		}
+		Path backup = path.resolveSibling(path.getFileName() + ".broken");
+		for (int i = 2; Files.exists(backup); i++) {
+			backup = path.resolveSibling(path.getFileName() + ".broken" + i);
+		}
+		Files.copy(path, backup);
+		Notes.LOGGER.warn("Saved the unreadable config as {}", backup);
 	}
 
 	public static Path getFilePath() {
@@ -196,10 +223,10 @@ public class NotesConfig {
 		private String dateFormatComment = "The date format used in timestamps. Uses Unicode CLDR syntax.";
 		private String dateFormat = "M/d/yy h:mm a";
 
-		private String useInGameEditorComment = "Determines whether the in-game editor or the system's default text editor will be used to edit notes. If the system editor is not available, the in-game editor will be used.";
+		private String useInGameEditorComment = "Determines whether the in-game editor or the system's default program for the file type will be used to edit notes.";
 		private boolean useInGameEditor = true;
 
-		private String useInGameViewerComment = "Determines whether the in-game viewer or the system's default text viewer will be used to view notes. If the system viewer is not available, the in-game viewer will be used.";
+		private String useInGameViewerComment = "Determines whether the in-game viewer or the system's default program for the file type will be used to view notes.";
 		private boolean useInGameViewer = true;
 
 		private String pinnedNotePositionComment = "The HUD position of a pinned note. Values: top_left, top_right, center_left, center_right, bottom_left, bottom_right";
@@ -216,9 +243,6 @@ public class NotesConfig {
 
 		private String pinnedHeightScaleComment = "The maximum percentage of the screen's display height that a pinned note can take up. Can also be changed by dragging the sidebar edge while chat is open.";
 		private double pinnedHeightScale = 1.0;
-
-		private String wrapNoteComment = "Determines whether displayed notes will be word wrapped.";
-		private boolean wrapNote = true;
 
 		private String vaultPathComment = "Absolute path to an Obsidian vault (or Markdown folder). When set and valid, replaces the Global scope recursively.";
 		private String vaultPath = "";
@@ -256,7 +280,7 @@ public class NotesConfig {
 		private String frontmatterDisplayComment = "How YAML frontmatter is displayed: 'hidden', 'collapsed', or 'expanded'.";
 		private String frontmatterDisplay = "collapsed";
 
-		private String watchFilesComment = "Watch note directories, the Obsidian vault, and notes.json for live hot-reload.";
+		private String watchFilesComment = "Watch note directories, the Obsidian vault, and notes_md.json for live hot-reload.";
 		private boolean watchFiles = true;
 
 		private Data() {
@@ -272,7 +296,6 @@ public class NotesConfig {
 			data.pinnedNoteY = NotesConfig.pinnedNoteY;
 			data.pinnedWidthScale = NotesConfig.pinnedWidthScale;
 			data.pinnedHeightScale = NotesConfig.pinnedHeightScale;
-			data.wrapNote = NotesConfig.wrapNote;
 			data.vaultPath = NotesConfig.vaultPath;
 			data.attachmentsPath = NotesConfig.attachmentsPath;
 			data.newNoteExtension = NotesConfig.newNoteExtension;

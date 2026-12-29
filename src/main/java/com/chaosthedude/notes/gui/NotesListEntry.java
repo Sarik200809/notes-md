@@ -3,6 +3,7 @@ package com.chaosthedude.notes.gui;
 import com.chaosthedude.notes.Notes;
 import com.chaosthedude.notes.config.NotesConfig;
 import com.chaosthedude.notes.note.Note;
+import com.chaosthedude.notes.util.NotesToast;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -74,7 +75,9 @@ public class NotesListEntry extends ObjectSelectionList.Entry<NotesListEntry> {
 	}
 
 	public void copyNote() {
-		note.copy();
+		if (!note.copy()) {
+			NotesToast.saveFailed(note.getTitle());
+		}
 		notesList.refreshList();
 	}
 

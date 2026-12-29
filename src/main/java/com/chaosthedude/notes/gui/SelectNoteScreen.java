@@ -58,32 +58,36 @@ public class SelectNoteScreen extends Screen {
 	}
 
 	private void setupButtons() {
+		// The usual spacing needs 255 pixels; the smallest window has 240, so close the gaps there
+		boolean compact = height < 255;
+		int firstY = compact ? 64 : 75;
+		int step = compact ? 24 : 25;
 		newButton = addRenderableWidget(new NotesButton(10, 40, 110, 20, Component.translatable("notes.new"), (onPress) -> {
 			minecraft.gui.setScreen(new EditNoteScreen(SelectNoteScreen.this, null));
 		}));
-		viewButton = addRenderableWidget(new NotesButton(10, 75, 110, 20, Component.translatable("notes.view"), (onPress) -> {
+		viewButton = addRenderableWidget(new NotesButton(10, firstY, 110, 20, Component.translatable("notes.view"), (onPress) -> {
 			NotesListEntry notesEntry = SelectNoteScreen.this.selectionList.getSelected();
 			if (notesEntry != null) {
 				notesEntry.loadNote();
 			}
 		}));
-		editButton = addRenderableWidget(new NotesButton(10, 100, 110, 20, Component.translatable("notes.edit"), (onPress) -> {
+		editButton = addRenderableWidget(new NotesButton(10, firstY + step, 110, 20, Component.translatable("notes.edit"), (onPress) -> {
 			NotesListEntry notesEntry = SelectNoteScreen.this.selectionList.getSelected();
 			if (notesEntry != null) {
 				notesEntry.editNote();
 			}
 		}));
-		copyButton = addRenderableWidget(new NotesButton(10, 125, 110, 20, Component.translatable("notes.copy"), (onPress) -> {
+		copyButton = addRenderableWidget(new NotesButton(10, firstY + step * 2, 110, 20, Component.translatable("notes.copy"), (onPress) -> {
 			NotesListEntry notesEntry = SelectNoteScreen.this.selectionList.getSelected();
 			notesEntry.copyNote();
 		}));
-		deleteButton = addRenderableWidget(new NotesButton(10, 150, 110, 20, Component.translatable("notes.delete"), (onPress) -> {
+		deleteButton = addRenderableWidget(new NotesButton(10, firstY + step * 3, 110, 20, Component.translatable("notes.delete"), (onPress) -> {
 			NotesListEntry notesEntry = SelectNoteScreen.this.selectionList.getSelected();
 			if (notesEntry != null) {
 				notesEntry.deleteNote();
 			}
 		}));
-		pinButton = addRenderableWidget(new NotesButton(10, 175, 110, 20, Component.translatable("notes.pin"), (onPress) -> {
+		pinButton = addRenderableWidget(new NotesButton(10, firstY + step * 4, 110, 20, Component.translatable("notes.pin"), (onPress) -> {
 			NotesListEntry notesEntry = SelectNoteScreen.this.selectionList.getSelected();
 			if (notesEntry != null) {
 				notesEntry.togglePin();

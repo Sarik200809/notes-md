@@ -46,9 +46,14 @@
 
     "_comment": "STRINGS",
     "notes.changedOnDisk": "Changed on disk",
+    "notes.configBroken": "Notes settings not loaded",
+    "notes.configBroken.detail": "notes_md.json has a mistake in it",
     "notes.confirmDelete": "Delete this note?",
+    "notes.confirmDiscard": "Discard your changes?",
     "notes.lastModified": "Last Modified",
+    "notes.readFailed": "Could not read note",
     "notes.saveAs": "Will be saved as %s",
+    "notes.saveFailed": "Could not save note",
 
     "_comment": "SETTINGS",
     "notes.config.title": "Notes Settings",
@@ -61,7 +66,6 @@
     "notes.config.useInGameEditor": "In-Game Editor",
     "notes.config.useInGameViewer": "In-Game Viewer",
     "notes.config.newNoteExtension": "New Note Extension",
-    "notes.config.wrapNote": "Wrap Notes",
     "notes.config.watchFiles": "Watch Files",
 
     "notes.config.vaultPath": "Vault Path",

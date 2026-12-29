@@ -1,7 +1,6 @@
 package com.chaosthedude.notes.markdown;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -20,6 +19,7 @@ import com.chaosthedude.notes.markdown.mermaid.MermaidDiagram;
 import com.chaosthedude.notes.markdown.mermaid.MermaidLayout;
 import com.chaosthedude.notes.markdown.mermaid.MermaidParser;
 import com.chaosthedude.notes.note.NoteIndex;
+import com.chaosthedude.notes.util.TextFiles;
 
 import net.minecraft.client.gui.Font;
 import net.minecraft.network.chat.Style;
@@ -862,7 +862,7 @@ public final class MarkdownLayout {
 				if (Files.size(targetPath) > MarkdownParser.MAX_PARSE_BYTES) {
 					return;
 				}
-				text = Files.readString(targetPath, StandardCharsets.UTF_8);
+				text = TextFiles.read(targetPath);
 			} catch (IOException e) {
 				return;
 			}

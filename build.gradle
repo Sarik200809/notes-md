@@ -98,7 +98,7 @@ publishing {
 }
 
 loom {
-	accessWidenerPath = file("src/main/resources/notes.accesswidener")
+	accessWidenerPath = file("src/main/resources/notes_md.accesswidener")
 }
 
 // In-game tests: ./gradlew runClientGameTest starts a real client, clicks through the

@@ -68,26 +68,25 @@ Set `vaultPath` to a folder inside an Obsidian vault (or any folder of Markdown 
 
 - Subfolders are included. Hidden folders such as `.obsidian` and `.trash` are skipped.
 - Note bodies load only when a note is opened.
-- New notes are created as `.md` by default (`newNoteExtension`) and saved as UTF-8 with atomic writes, so Obsidian never sees a half-written file.
+- New notes are created as `.md` by default (`newNoteExtension`) and saved as UTF-8 with atomic writes, so Obsidian never sees a half-written file. Notes in an older encoding (UTF-16, Windows-1252, Latin-1) can be read too, and become UTF-8 when saved.
 - With `watchFiles` enabled, edits made in Obsidian (or any other editor) show up in-game straight away, including in the pinned sidebar and in embedded images. If a note changes on disk while you're editing it, the editor shows **Changed on disk** with **Reload** and **Keep mine** buttons.
 - The attachments folder is read from the vault's `.obsidian/app.json` (`attachmentFolderPath`). You can override it with `attachmentsPath`.
-- `notes_md.json` itself is also watched, so config edits apply without restarting.
+- `notes_md.json` itself is also watched, so config edits apply without restarting. If the file has a mistake in it, the game tells you and leaves it alone; changing a setting in-game then keeps your version as `notes_md.json.broken`.
 
 ## Configuration
 
-Settings live in `.minecraft/config/notes_md.json`. Each option has a comment next to it in the file. An existing `notes.json` is automatically migrated once on first launch (renamed to `notes_md.json`), and your notes in `.minecraft/notes/` are preserved unchanged. You can also change settings in-game using the **Settings** button on the note list, or through the optional **Mod Menu** config screen when [Mod Menu](https://modrinth.com/mod/mod-menu) is installed.
+Settings live in `.minecraft/config/notes_md.json`. Each option has a comment next to it in the file. An existing `notes.json` is copied to `notes_md.json` once on first launch, and your notes in `.minecraft/notes/` are preserved unchanged. You can also change settings in-game using the **Settings** button on the note list, or through the optional **Mod Menu** config screen when [Mod Menu](https://modrinth.com/mod/mod-menu) is installed.
 
 | Option | Default | Description |
 | --- | --- | --- |
 | `dateFormat` | `M/d/yy h:mm a` | Timestamp format (Unicode CLDR) |
-| `useInGameEditor` | `true` | Use the in-game editor instead of the system text editor |
-| `useInGameViewer` | `true` | Use the in-game viewer instead of the system text viewer |
+| `useInGameEditor` | `true` | Use the in-game editor instead of the system's default program |
+| `useInGameViewer` | `true` | Use the in-game viewer instead of the system's default program |
 | `pinnedNotePosition` | `center_right` | `top_left`, `top_right`, `center_left`, `center_right`, `bottom_left`, `bottom_right` (used when `pinnedNoteX` / `pinnedNoteY` are `-1`) |
 | `pinnedNoteX` | `-1` | Custom horizontal position as a fraction of screen width, or `-1` for `pinnedNotePosition` |
 | `pinnedNoteY` | `-1` | Custom vertical position as a fraction of screen height, or `-1` for `pinnedNotePosition` |
 | `pinnedWidthScale` | `0.2` | Sidebar width as a fraction of the screen width |
 | `pinnedHeightScale` | `1.0` | Maximum sidebar height (including padding) as a fraction of the screen height |
-| `wrapNote` | `true` | Word-wrap displayed notes |
 | `vaultPath` | `""` | Absolute path to an Obsidian vault or Markdown folder to use as the Global scope |
 | `attachmentsPath` | `""` | Attachments folder override. Leave empty to auto-detect it from `.obsidian/app.json` |
 | `newNoteExtension` | `md` | Extension for new notes (`md` or `txt`) |

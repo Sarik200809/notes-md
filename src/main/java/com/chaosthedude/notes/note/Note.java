@@ -1,17 +1,14 @@
 package com.chaosthedude.notes.note;
 
-import java.awt.Desktop;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileVisitOption;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.time.Instant;
@@ -19,13 +16,13 @@ import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
-import java.util.UUID;
 
 import com.chaosthedude.notes.Notes;
 import com.chaosthedude.notes.config.NotesConfig;
@@ -34,8 +31,11 @@ import com.chaosthedude.notes.markdown.MarkdownParser;
 import com.chaosthedude.notes.markdown.ParsedDocument;
 import com.chaosthedude.notes.markdown.RenderedDocument;
 import com.chaosthedude.notes.util.FileUtils;
+import com.chaosthedude.notes.util.NotesToast;
 import com.chaosthedude.notes.util.RenderUtils;
 import com.chaosthedude.notes.util.StringUtils;
+import com.chaosthedude.notes.util.TextFiles;
+import com.mojang.blaze3d.Blaze3D;
 
 import net.minecraft.SharedConstants;
 import net.minecraft.client.Minecraft;
@@ -53,8 +53,14 @@ public class Note {
 	private String title;
 	private String rawText;
 	private boolean bodyLoaded;
+	// The file exists but could not be read, so rawText is not its real content
+	private boolean loadFailed;
 	private Scope scope;
-	private File prevSaveFile;
+	// The note's own file as it is on disk now, or null if it was never saved
+	private File diskFile;
+	private Scope diskScope;
+	private Path diskPath;
+	// Where the next save will write; differs from diskFile after a new title or scope
 	private File saveFile;
 	private File saveDir;
 	private String extension;
@@ -100,22 +106,22 @@ public class Note {
 		this.relativeFolder = computeRelativeFolder(this.saveDir, this.scope);
 
 		updateSaveFile();
-		this.prevSaveFile = this.saveFile;
 	}
 
 	public Note(File file) {
-		update(file);
+		pointAt(file);
+		reloadFromDisk();
 	}
 
 	private Note(File file, Scope scope, String relativeFolder, long lastModified, long fileSize, String previewSnippet) {
+		setDiskFile(file, scope != null ? scope : Scope.getScopeFromParentFile(file.getParentFile()));
 		this.saveFile = file;
-		this.prevSaveFile = file;
 		this.saveDir = file.getParentFile();
-		this.scope = scope != null ? scope : Scope.getScopeFromParentFile(this.saveDir);
+		this.scope = this.diskScope;
 		this.title = FileUtils.getFileName(file);
 		this.extension = normalizeExtension(FileUtils.getFileExtension(file));
 		this.relativeFolder = relativeFolder != null ? relativeFolder : "";
-		this.canonicalPath = FileUtils.canonicalize(file.toPath());
+		this.canonicalPath = this.diskPath;
 		this.lastModified = lastModified;
 		this.fileSize = fileSize;
 		this.previewSource = previewSnippet != null ? previewSnippet : "";
@@ -144,25 +150,21 @@ public class Note {
 	}
 
 	public void reloadFromDisk() {
-		if (saveFile == null) {
-			rawText = "";
-			bodyLoaded = true;
-			return;
-		}
-		Path p = saveFile.toPath();
-		try {
-			if (Files.isRegularFile(p)) {
-				rawText = Files.readString(p, StandardCharsets.UTF_8);
+		// A never-saved note, or a file that has disappeared, keeps the text that is in memory
+		Path p = diskFile != null ? diskFile.toPath() : null;
+		if (p != null && Files.isRegularFile(p)) {
+			try {
+				rawText = TextFiles.read(p);
+				loadFailed = false;
 				lastModified = Files.getLastModifiedTime(p).toMillis();
 				fileSize = Files.size(p);
-			} else {
-				rawText = "";
+			} catch (IOException e) {
+				Notes.LOGGER.warn("Failed to read note {}", p, e);
+				loadFailed = true;
 			}
-		} catch (IOException e) {
-			Notes.LOGGER.warn("Failed to read note {}: {}", p, e.getMessage());
-			if (rawText == null) {
-				rawText = "";
-			}
+		}
+		if (rawText == null) {
+			rawText = "";
 		}
 		bodyLoaded = true;
 		previewSource = extractPreviewSnippet(rawText);
@@ -173,16 +175,36 @@ public class Note {
 	}
 
 	public void repointPath(Path newPath) {
-		File f = newPath.toFile();
-		this.saveFile = f;
-		this.prevSaveFile = f;
-		this.saveDir = f.getParentFile();
-		this.title = FileUtils.getFileName(f);
-		this.extension = normalizeExtension(FileUtils.getFileExtension(f));
-		this.scope = Scope.getScopeFromParentFile(this.saveDir);
-		this.relativeFolder = computeRelativeFolder(this.saveDir, this.scope);
-		this.canonicalPath = FileUtils.canonicalize(newPath);
+		pointAt(newPath.toFile());
 		reloadFromDisk();
+	}
+
+	/** Undoes unsaved title and scope changes, so the note refers to its own file again. */
+	public void revertToDiskFile() {
+		if (diskFile != null) {
+			pointAt(diskFile, diskScope);
+		}
+	}
+
+	private void pointAt(File file) {
+		pointAt(file, Scope.getScopeFromParentFile(file.getParentFile()));
+	}
+
+	private void pointAt(File file, Scope fileScope) {
+		setDiskFile(file, fileScope);
+		this.saveFile = file;
+		this.saveDir = file.getParentFile();
+		this.title = FileUtils.getFileName(file);
+		this.extension = normalizeExtension(FileUtils.getFileExtension(file));
+		this.scope = fileScope;
+		this.relativeFolder = computeRelativeFolder(this.saveDir, this.scope);
+		this.canonicalPath = this.diskPath;
+	}
+
+	private void setDiskFile(File file, Scope fileScope) {
+		this.diskFile = file;
+		this.diskScope = fileScope;
+		this.diskPath = FileUtils.canonicalize(file.toPath());
 	}
 
 	public Note setTitle(String newTitle) {
@@ -204,8 +226,8 @@ public class Note {
 	public Note setScope(Scope newScope) {
 		if (newScope != null && newScope != this.scope) {
 			this.scope = newScope;
-			// Only reset saveDir to scope root when scope actually changes
-			this.saveDir = this.scope.getCurrentSaveDirectory();
+			// Going back to the scope the note came from also goes back to its own folder
+			this.saveDir = diskFile != null && diskScope == newScope ? diskFile.getParentFile() : this.scope.getCurrentSaveDirectory();
 			this.relativeFolder = computeRelativeFolder(this.saveDir, this.scope);
 			updateSaveFile();
 		} else if (this.scope == null) {
@@ -228,8 +250,19 @@ public class Note {
 		return StringUtils.filter(getRawText());
 	}
 
-	public File getPrevSaveFile() {
-		return prevSaveFile;
+	/** Path of the note's file on disk, ignoring unsaved title and scope changes. Null if never saved. */
+	public Path getDiskPath() {
+		return diskPath;
+	}
+
+	public boolean isLoadFailed() {
+		return loadFailed;
+	}
+
+	/** True when another program changed or removed the file since this note was last read or saved. */
+	public boolean isChangedOnDisk() {
+		return diskFile != null
+				&& (!diskFile.isFile() || diskFile.lastModified() != lastModified || diskFile.length() != fileSize);
 	}
 
 	public File getSaveFile() {
@@ -340,8 +373,17 @@ public class Note {
 		if (saveDir == null) {
 			updateSaveDir();
 		}
-		saveFile = new File(saveDir, getSaveName());
+		// An unchanged title keeps its exact file name, even one this mod would not create itself
+		// (dots in the name, or a .md and a .txt with the same title).
+		saveFile = pointsAtDiskFile() ? diskFile : new File(saveDir, getSaveName());
 		canonicalPath = FileUtils.canonicalize(saveFile.toPath());
+	}
+
+	private boolean pointsAtDiskFile() {
+		return diskFile != null
+				&& title.equals(FileUtils.getFileName(diskFile))
+				&& extension.equals(FileUtils.getFileExtension(diskFile))
+				&& FileUtils.canonicalize(saveDir.toPath()).equals(FileUtils.canonicalize(diskFile.getParentFile().toPath()));
 	}
 
 	public void updateSaveDir() {
@@ -403,9 +445,8 @@ public class Note {
 		if (saveDir == null) {
 			updateSaveDir();
 		}
-		Path prevCanon = prevSaveFile != null ? FileUtils.canonicalize(prevSaveFile.toPath()) : null;
 		String candidate = clean;
-		while (collidesInDir(saveDir, candidate, prevCanon)) {
+		while (collidesInDir(saveDir, candidate, diskPath)) {
 			candidate = candidate + "-";
 		}
 		return candidate;
@@ -437,32 +478,25 @@ public class Note {
 
 	/**
 	 * Atomic UTF-8 save: writes to a temp file in the same directory, moves with ATOMIC_MOVE,
-	 * deletes prevSaveFile only after a rename/move, and records self-write for NotesWatcher.
+	 * deletes the old file only after a rename/move, and records self-write for NotesWatcher.
+	 *
+	 * @return false if the note was not written; its text is still in memory
 	 */
-	public void save() {
+	public boolean save() {
 		ensureLoaded();
-		if (saveFile == null) {
-			updateSaveFile();
+		if (loadFailed) {
+			Notes.LOGGER.error("Not saving {}: it could not be read, so saving would replace its content", diskFile);
+			return false;
 		}
+		// Another file may have taken the name since it was chosen
+		updateSaveFile();
 		Path target = saveFile.toPath();
-		Path parent = target.getParent();
-		Path tmpFile = null;
+		boolean written = false;
 		try {
-			if (parent != null && !Files.exists(parent)) {
-				Files.createDirectories(parent);
-			}
-			tmpFile = (parent != null ? parent : Path.of(".")).resolve(".notes-tmp-" + UUID.randomUUID() + ".tmp");
-			Files.writeString(tmpFile, rawText != null ? rawText : "", StandardCharsets.UTF_8);
-
-			try {
-				Files.move(tmpFile, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-			} catch (AtomicMoveNotSupportedException e) {
-				Files.move(tmpFile, target, StandardCopyOption.REPLACE_EXISTING);
-			}
-			tmpFile = null;
-
-			Path newCanon = FileUtils.canonicalize(target);
-			Path oldCanon = prevSaveFile != null ? FileUtils.canonicalize(prevSaveFile.toPath()) : null;
+			Path newCanon = FileUtils.writeStringAtomic(target, rawText);
+			written = true;
+			// Resolved again after writing: a case-only rename can end up on the same file
+			Path oldCanon = diskFile != null ? FileUtils.canonicalize(diskFile.toPath()) : null;
 
 			// Delete old file only AFTER the new file is safely in place and only if path changed
 			if (oldCanon != null && !oldCanon.equals(newCanon) && Files.exists(oldCanon)) {
@@ -474,8 +508,8 @@ public class Note {
 				}
 			}
 
+			setDiskFile(saveFile, scope);
 			this.canonicalPath = newCanon;
-			this.prevSaveFile = saveFile;
 			this.lastModified = Files.getLastModifiedTime(target).toMillis();
 			this.fileSize = Files.size(target);
 			this.cachedLastModifiedStr = null;
@@ -487,19 +521,14 @@ public class Note {
 			NoteIndex.INSTANCE.indexFile(newCanon, scopeRootForIndex(this.scope));
 		} catch (Exception e) {
 			Notes.LOGGER.error("Failed to save note {}", target, e);
-		} finally {
-			if (tmpFile != null) {
-				try {
-					Files.deleteIfExists(tmpFile);
-				} catch (IOException ignored) {
-				}
-			}
 		}
+		return written;
 	}
 
 	/**
 	 * Toggles a Markdown task checkbox on the given 0-based source line after verifying
 	 * the line still holds the expected task syntax, then saves atomically with self-write suppression.
+	 * If saving fails the checkbox goes back to how it was.
 	 */
 	public boolean toggleTaskLine(int sourceLineIndex, char expectedState) {
 		ensureLoaded();
@@ -526,8 +555,13 @@ public class Note {
 		char nextState = (actualNorm == 'x') ? ' ' : 'x';
 		lines[sourceLineIndex] = line.substring(0, bracketIdx + 1) + nextState + line.substring(bracketIdx + 2);
 		String rebuilt = String.join(usesCrlf ? "\r\n" : "\n", lines);
+		String before = rawText;
 		setText(rebuilt);
-		save();
+		if (!save()) {
+			setText(before);
+			NotesToast.saveFailed(saveFile.getName());
+			return false;
+		}
 		return true;
 	}
 
@@ -558,33 +592,30 @@ public class Note {
 		return -1;
 	}
 
+	/** Opens the note's file in the system's default program, the same way Minecraft opens its own folders. */
 	public boolean tryOpenExternal() {
-		if (Desktop.isDesktopSupported()) {
-			try {
-				Desktop.getDesktop().edit(getSaveFile());
-				return true;
-			} catch (Exception e) {
-				Notes.LOGGER.warn("Failed to open external editor for {}: {}", saveFile, e.getMessage());
-			}
+		if (diskFile == null || !diskFile.isFile()) {
+			return false;
 		}
-		return false;
+		Blaze3D.openPath(diskFile.toPath().toAbsolutePath());
+		return true;
 	}
 
-	public void copy() {
+	/** @return false if the copy was not written */
+	public boolean copy() {
 		ensureLoaded();
-		final Note copy = new Note(title + " Copy", rawText, scope, saveDir, extension);
-		copy.save();
+		if (loadFailed) {
+			return false;
+		}
+		return new Note(title + " Copy", rawText, scope, saveDir, extension).save();
 	}
 
 	public void delete() {
 		if (isPinned()) {
 			Notes.pinnedNote = null;
 		}
-		if (saveFile != null) {
-			Path p = getCanonicalPath();
-			if (saveFile.delete() && p != null) {
-				NoteIndex.INSTANCE.removeFile(p);
-			}
+		if (diskFile != null && diskFile.delete()) {
+			NoteIndex.INSTANCE.removeFile(diskPath);
 		}
 	}
 
@@ -592,22 +623,6 @@ public class Note {
 		scope = Scope.GLOBAL;
 		saveDir = scope.getCurrentSaveDirectory();
 		Notes.LOGGER.error("No scope found for the following note: {}. Setting scope to Global.", getTitle());
-	}
-
-	public void update(File file) {
-		this.saveFile = file;
-		this.prevSaveFile = file;
-		this.saveDir = file.getParentFile();
-		this.title = FileUtils.getFileName(file);
-		this.extension = normalizeExtension(FileUtils.getFileExtension(file));
-		this.scope = Scope.getScopeFromParentFile(this.saveDir);
-		this.relativeFolder = computeRelativeFolder(this.saveDir, this.scope);
-		this.canonicalPath = FileUtils.canonicalize(file.toPath());
-		reloadFromDisk();
-	}
-
-	public void update() {
-		update(saveFile);
 	}
 
 	public String getContentHash() {
@@ -847,8 +862,7 @@ public class Note {
 				total += read;
 			}
 			if (total <= 0) return "";
-			String head = new String(buf, 0, total, StandardCharsets.UTF_8);
-			return extractPreviewSnippet(head);
+			return extractPreviewSnippet(TextFiles.decodeStart(Arrays.copyOf(buf, total)));
 		} catch (IOException e) {
 			return "";
 		}

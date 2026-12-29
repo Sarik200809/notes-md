@@ -3,6 +3,7 @@ package com.chaosthedude.notes.gui;
 import com.chaosthedude.notes.Notes;
 import com.chaosthedude.notes.note.Note;
 import com.chaosthedude.notes.note.Scope;
+import com.chaosthedude.notes.util.NotesToast;
 import com.chaosthedude.notes.util.StringUtils;
 import com.chaosthedude.notes.util.TextPreserve;
 
@@ -30,6 +31,8 @@ public class EditNoteScreen extends Screen {
 	private NotesButton reloadDiskButton;
 	private NotesButton keepMineButton;
 	private boolean changedOnDisk = false;
+	// Stays set after "Keep mine": snapshotText is then older than the file
+	private boolean snapshotOutdated = false;
 
 	private NotesTitleField noteTitleField;
 	private NotesTextField noteTextField;
@@ -44,8 +47,12 @@ public class EditNoteScreen extends Screen {
 	private boolean closed;
 
 	// Original state of an existing note, used by Cancel/Esc to undo live buffer edits.
-	private String snapshotTitle;
 	private String snapshotText;
+	private Scope snapshotScope;
+
+	// What the two fields showed before any typing, to tell whether there is something to lose
+	private String untouchedTitle;
+	private String untouchedBody;
 
 	// Cached save-as name to avoid calling File.exists() every frame
 	private String cachedSaveAsName;
@@ -59,7 +66,9 @@ public class EditNoteScreen extends Screen {
 			this.note = note;
 			this.note.ensureLoaded();
 			newNote = false;
-			snapshotTitle = this.note.getTitle();
+			if (this.note.isLoadFailed()) {
+				NotesToast.readFailed(this.note.getTitle());
+			}
 		} else {
 			this.note = new Note("New Note", "", Scope.getCurrentScope());
 			newNote = true;
@@ -69,6 +78,7 @@ public class EditNoteScreen extends Screen {
 		snapshotText = this.note.getRawText();
 
 		scope = this.note.getScope();
+		snapshotScope = scope;
 		pinned = this.note.isPinned();
 		setTextFieldFocused = false;
 	}
@@ -88,6 +98,7 @@ public class EditNoteScreen extends Screen {
 		newNote = newNoteMarker;
 		snapshotText = this.note.getRawText();
 		scope = this.note.getScope();
+		snapshotScope = scope;
 		pinned = this.note.isPinned();
 		setTextFieldFocused = false;
 	}
@@ -98,6 +109,9 @@ public class EditNoteScreen extends Screen {
 		setupButtons();
 		refreshSaveAsCache();
 		updateBannerLayout();
+		if (previewMode) {
+			previewView.setPreviewText(note, noteTextField.getValue());
+		}
 		updatePreviewVisibility();
 	}
 
@@ -113,9 +127,35 @@ public class EditNoteScreen extends Screen {
 
 	@Override
 	public void onClose() {
-		closed = true;
-		discardEdits();
-		super.onClose();
+		leaveWithoutSaving(super::onClose);
+	}
+
+	/** Leaves the editor for Esc and Cancel, asking first if that would throw away typed text. */
+	private void leaveWithoutSaving(Runnable leave) {
+		if (!hasUnsavedEdits()) {
+			closed = true;
+			discardEdits();
+			leave.run();
+			return;
+		}
+		updateNoteBuffer();
+		minecraft.gui.setScreen(new NotesConfirmScreen((discard) -> {
+			if (discard) {
+				closed = true;
+				discardEdits();
+				leave.run();
+			} else {
+				minecraft.gui.setScreen(this);
+				// The banner may have been missed while the question was on screen
+				notifyChangedOnDisk();
+			}
+		}, Component.translatable("notes.confirmDiscard"), Component.literal(note.getTitle())));
+	}
+
+	private boolean hasUnsavedEdits() {
+		return !noteTitleField.getValue().equals(untouchedTitle)
+				|| !noteTextField.getValue().equals(untouchedBody)
+				|| (!newNote && scope != snapshotScope);
 	}
 
 	/**
@@ -127,12 +167,9 @@ public class EditNoteScreen extends Screen {
 		if (newNote) {
 			return;
 		}
-		// Restore the title first so saveFile points at the original path again;
-		// getUncollidingSaveName() then treats prevSaveFile as this note's own file.
-		note.setTitle(snapshotTitle);
-		if (changedOnDisk) {
+		note.revertToDiskFile();
+		if (snapshotOutdated) {
 			note.reloadFromDisk();
-			snapshotText = note.getRawText();
 		} else {
 			note.setText(snapshotText);
 		}
@@ -143,9 +180,11 @@ public class EditNoteScreen extends Screen {
 	 * Never silently overwrites the buffer — displays the Reload / Keep mine banner.
 	 */
 	public void notifyChangedOnDisk() {
-		if (newNote) {
+		// The watcher also reports the write that this screen already loaded
+		if (newNote || !note.isChangedOnDisk()) {
 			return;
 		}
+		snapshotOutdated = true;
 		if (!changedOnDisk) {
 			changedOnDisk = true;
 			updateBannerLayout();
@@ -186,10 +225,7 @@ public class EditNoteScreen extends Screen {
 
 	@Override
 	public void extractRenderState(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTicks) {
-		super.extractRenderState(guiGraphics, mouseX, mouseY, partialTicks);
-		guiGraphics.centeredText(font, title.getString(), width / 2 + 60, 15, 0xffffffff);
-		guiGraphics.centeredText(font, I18n.get("notes.saveAs", cachedSaveAsName != null ? cachedSaveAsName : ""), width / 2 + 55, 65, 0xffaaaaaa);
-
+		// Drawn first so the Reload and Keep mine buttons end up on top of it
 		if (changedOnDisk) {
 			int bx = 130;
 			int by = 80;
@@ -199,22 +235,25 @@ public class EditNoteScreen extends Screen {
 			guiGraphics.outline(bx, by, bw, bh, 0xFFFFB74D);
 			guiGraphics.text(font, Component.translatable("notes.changedOnDisk"), bx + 6, by + 7, 0xFFFFE082, true);
 		}
+		super.extractRenderState(guiGraphics, mouseX, mouseY, partialTicks);
+		guiGraphics.centeredText(font, title.getString(), width / 2 + 60, 15, 0xffffffff);
+		guiGraphics.centeredText(font, I18n.get("notes.saveAs", cachedSaveAsName != null ? cachedSaveAsName : ""), width / 2 + 55, 65, 0xffaaaaaa);
 	}
 
 	private void setupButtons() {
 		saveButton = addRenderableWidget(new NotesButton(10, 40, 110, 20, Component.translatable("notes.save"), (onPress) -> {
 			updateNoteBuffer();
 			note.setScope(scope);
-			note.save();
-			snapshotTitle = note.getTitle();
-			snapshotText = note.getRawText();
-			changedOnDisk = false;
+			if (!note.save()) {
+				NotesToast.saveFailed(note.getSaveFile().getName());
+				return;
+			}
 			minecraft.gui.setScreen(new ViewNoteScreen(parentScreen, note));
 			if (pinned) {
 				Notes.pinnedNote = note;
 			}
 		}));
-		globalButton = addRenderableWidget(new NotesButton(10, 65, 110, 20, Component.translatable("notes.global").append(Component.literal(": ").append(scope == Scope.GLOBAL ? Component.translatable("notes.on") : Component.translatable("notes.off"))), (onPress) -> {
+		globalButton = addRenderableWidget(new NotesButton(10, 65, 110, 20, globalButtonMessage(), (onPress) -> {
 			if (scope == Scope.GLOBAL) {
 				scope = Scope.getCurrentScope();
 			} else {
@@ -222,7 +261,7 @@ public class EditNoteScreen extends Screen {
 			}
 			note.setScope(scope);
 			refreshSaveAsCache();
-			globalButton.setMessage(Component.literal(I18n.get("notes.global") + (scope == Scope.GLOBAL ? ": " + I18n.get("notes.on") : ": " + I18n.get("notes.off"))));
+			globalButton.setMessage(globalButtonMessage());
 		}));
 		previewButton = addRenderableWidget(new NotesButton(10, 90, 110, 20, Component.translatable("notes.preview"), (onPress) -> {
 			previewMode = !previewMode;
@@ -244,19 +283,21 @@ public class EditNoteScreen extends Screen {
 			setTextFieldFocused = true;
 		}));
 		cancelButton = addRenderableWidget(new NotesButton(10, height - 30, 110, 20, Component.translatable("gui.cancel"), (onPress) -> {
-			discardEdits();
-			minecraft.gui.setScreen(parentScreen);
+			leaveWithoutSaving(() -> minecraft.gui.setScreen(parentScreen));
 		}));
 
 		int rightEdge = width - 10;
 		reloadDiskButton = addRenderableWidget(new NotesButton(rightEdge - 146, 81, 70, 20, Component.translatable("notes.reload"), (onPress) -> {
-			// Restore the original title before reading the file, otherwise saveFile
-			// still points at the edited (non-existent) title's path.
-			note.setTitle(snapshotTitle);
+			note.revertToDiskFile();
 			note.reloadFromDisk();
 			snapshotText = note.getRawText();
+			snapshotOutdated = false;
+			scope = note.getScope();
+			globalButton.setMessage(globalButtonMessage());
 			noteTitleField.setValue(note.getTitle());
 			noteTextField.setValue(note.getFilteredText());
+			untouchedTitle = noteTitleField.getValue();
+			untouchedBody = noteTextField.getValue();
 			if (previewMode) {
 				previewView.setPreviewText(note, noteTextField.getValue());
 			}
@@ -274,6 +315,11 @@ public class EditNoteScreen extends Screen {
 		insertCoordsButton.active = false;
 	}
 
+	private Component globalButtonMessage() {
+		return Component.translatable("notes.global").append(": ")
+				.append(Component.translatable(scope == Scope.GLOBAL ? "notes.on" : "notes.off"));
+	}
+
 	private void setupTextFields() {
 		noteTitleField = addRenderableWidget(new NotesTitleField(font, 130, 40, width - 140, 20, Component.literal("")));
 		noteTitleField.setValue(note.getTitle());
@@ -286,6 +332,10 @@ public class EditNoteScreen extends Screen {
 		noteTextField = addRenderableWidget(new NotesTextField(font, 130, bodyY, width - 140, bodyH));
 		noteTextField.setValue(note.getFilteredText());
 		noteTextField.setScrollAmount(0);
+		if (untouchedBody == null) {
+			untouchedTitle = noteTitleField.getValue();
+			untouchedBody = noteTextField.getValue();
+		}
 		if (!newNote) {
 			setFocused(noteTextField);
 		}
@@ -357,19 +407,22 @@ public class EditNoteScreen extends Screen {
 		}
 		lastTitleForSaveAs = curTitle;
 		lastScopeForSaveAs = scope;
-		cachedSaveAsName = note.addFileExtension(note.getUncollidingSaveName(curTitle));
+		cachedSaveAsName = note.getSaveFile().getName();
 	}
 
 	private void insertBiome() {
 		noteTextField.insertText(StringUtils.fixBiomeName(minecraft.level, minecraft.level.getBiome(minecraft.player.blockPosition()).value()));
+		updateNoteBuffer();
 	}
 
 	private void insertChunk() {
 		noteTextField.insertText((int) minecraft.player.chunkPosition().x() + ", " + (int) minecraft.player.chunkPosition().z());
+		updateNoteBuffer();
 	}
 
 	private void insertCoords() {
 		noteTextField.insertText((int) minecraft.player.getBlockX() + ", " + (int) minecraft.player.getBlockY() + ", " + (int) minecraft.player.getBlockZ());
+		updateNoteBuffer();
 	}
 
 }

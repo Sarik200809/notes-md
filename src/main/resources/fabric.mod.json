@@ -18,7 +18,7 @@
   "license": "CC-BY-NC-SA-4.0",
   "icon": "assets/notes_md/icon.png",
 
-  "accessWidener": "notes.accesswidener",
+  "accessWidener": "notes_md.accesswidener",
 
   "environment": "client",
   "entrypoints": {
@@ -30,7 +30,7 @@
     ]
   },
   "mixins": [
-    "notes.mixins.json"
+    "notes_md.mixins.json"
   ],
 
   "depends": {
@@ -40,5 +40,8 @@
   },
   "suggests": {
     "modmenu": "*"
+  },
+  "breaks": {
+    "notes": "*"
   }
 }

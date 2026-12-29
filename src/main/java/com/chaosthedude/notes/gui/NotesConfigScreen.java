@@ -34,7 +34,6 @@ public class NotesConfigScreen extends Screen {
 	private boolean draftUseInGameEditor;
 	private boolean draftUseInGameViewer;
 	private String draftNewNoteExtension;
-	private boolean draftWrapNote;
 	private boolean draftWatchFiles;
 	private String draftVaultPath;
 	private String draftAttachmentsPath;
@@ -83,7 +82,6 @@ public class NotesConfigScreen extends Screen {
 	private NotesButton useInGameEditorButton;
 	private NotesButton useInGameViewerButton;
 	private NotesButton newNoteExtensionButton;
-	private NotesButton wrapNoteButton;
 	private NotesButton watchFilesButton;
 	private NotesButton renderMarkdownButton;
 	private NotesButton markdownInPinnedNoteButton;
@@ -105,7 +103,6 @@ public class NotesConfigScreen extends Screen {
 		draftUseInGameEditor = NotesConfig.useInGameEditor;
 		draftUseInGameViewer = NotesConfig.useInGameViewer;
 		draftNewNoteExtension = NotesConfig.newNoteExtension;
-		draftWrapNote = NotesConfig.wrapNote;
 		draftWatchFiles = NotesConfig.watchFiles;
 		draftVaultPath = NotesConfig.vaultPath;
 		draftAttachmentsPath = NotesConfig.attachmentsPath;
@@ -175,11 +172,6 @@ public class NotesConfigScreen extends Screen {
 		newNoteExtensionButton = addRowButton("notes.config.newNoteExtension", Component.literal(draftNewNoteExtension), button -> {
 			draftNewNoteExtension = "md".equals(draftNewNoteExtension) ? "txt" : "md";
 			button.setMessage(Component.literal(draftNewNoteExtension));
-		});
-
-		wrapNoteButton = addRowButton("notes.config.wrapNote", toggleMessage(draftWrapNote), button -> {
-			draftWrapNote = !draftWrapNote;
-			button.setMessage(toggleMessage(draftWrapNote));
 		});
 
 		watchFilesButton = addRowButton("notes.config.watchFiles", toggleMessage(draftWatchFiles), button -> {
@@ -286,7 +278,8 @@ public class NotesConfigScreen extends Screen {
 	}
 
 	private EditBox addTextField(Component narration, int maxLength) {
-		EditBox field = addWidget(new EditBox(font, 0, 0, 10, 20, narration));
+		// Needs its real width before setValue(), or it scrolls the text out of view
+		EditBox field = addWidget(new EditBox(font, 0, 0, controlWidth, 20, narration));
 		field.setMaxLength(maxLength);
 		return field;
 	}
@@ -417,7 +410,6 @@ public class NotesConfigScreen extends Screen {
 		draftUseInGameEditor = true;
 		draftUseInGameViewer = true;
 		draftNewNoteExtension = "md";
-		draftWrapNote = true;
 		draftWatchFiles = true;
 		draftVaultPath = "";
 		draftAttachmentsPath = "";
@@ -453,7 +445,6 @@ public class NotesConfigScreen extends Screen {
 		setButtonMessage(useInGameEditorButton, toggleMessage(draftUseInGameEditor));
 		setButtonMessage(useInGameViewerButton, toggleMessage(draftUseInGameViewer));
 		setButtonMessage(newNoteExtensionButton, Component.literal(draftNewNoteExtension));
-		setButtonMessage(wrapNoteButton, toggleMessage(draftWrapNote));
 		setButtonMessage(watchFilesButton, toggleMessage(draftWatchFiles));
 		setButtonMessage(renderMarkdownButton, toggleMessage(draftRenderMarkdown));
 		setButtonMessage(markdownInPinnedNoteButton, toggleMessage(draftMarkdownInPinnedNote));
@@ -535,7 +526,6 @@ public class NotesConfigScreen extends Screen {
 		NotesConfig.pinnedNoteY = hudY;
 		NotesConfig.pinnedWidthScale = widthScale;
 		NotesConfig.pinnedHeightScale = heightScale;
-		NotesConfig.wrapNote = draftWrapNote;
 
 		NotesConfig.vaultPath = vaultPath;
 		NotesConfig.attachmentsPath = attachmentsPath;

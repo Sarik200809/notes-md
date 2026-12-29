@@ -11,6 +11,7 @@ import com.chaosthedude.notes.markdown.MdImages;
 import com.chaosthedude.notes.note.Note;
 import com.chaosthedude.notes.note.NoteIndex;
 import com.chaosthedude.notes.note.Scope;
+import com.chaosthedude.notes.util.NotesToast;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
@@ -40,6 +41,9 @@ public class ViewNoteScreen extends Screen {
 		this.parentScreen = parentScreen;
 		this.note = note;
 		this.note.ensureLoaded();
+		if (this.note.isLoadFailed()) {
+			NotesToast.readFailed(this.note.getTitle());
+		}
 	}
 
 	@Override
@@ -165,7 +169,9 @@ public class ViewNoteScreen extends Screen {
 
 	private void setupButtons() {
 		editButton = addRenderableWidget(new NotesButton(10, 40, 110, 20, Component.translatable("notes.edit"), (onPress) -> {
-			minecraft.gui.setScreen(new EditNoteScreen(ViewNoteScreen.this.parentScreen, note));
+			if (NotesConfig.useInGameEditor || !note.tryOpenExternal()) {
+				minecraft.gui.setScreen(new EditNoteScreen(ViewNoteScreen.this.parentScreen, note));
+			}
 		}));
 		deleteButton = addRenderableWidget(new NotesButton(10, 65, 110, 20, Component.translatable("notes.delete"), (onPress) -> {
 			deleteNote();

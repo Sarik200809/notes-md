@@ -9,8 +9,12 @@ import net.minecraft.network.chat.Component;
 
 public class NotesTitleField extends EditBox {
 
+	private static final int MAX_TITLE_LENGTH = 255;
+
 	public NotesTitleField(Font font, int x, int y, int width, int height, Component label) {
 		super(font, x, y, width, height, label);
+		// Minecraft's default of 32 characters would cut off longer note titles
+		setMaxLength(MAX_TITLE_LENGTH);
 	}
 
 	@Override

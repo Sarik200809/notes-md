@@ -9,13 +9,24 @@
 - Added Obsidian-flavored Markdown rendering in the note viewer, editor preview, and pinned HUD (headings, inline styles, highlights, tags, callouts, tasks with click-to-toggle, tables, code blocks, LaTeX math, footnotes, `<details>`, YAML frontmatter, wikilinks with Back history, note transclusion, local images, and Mermaid flowchart/sequence/state/ER/architecture/journey/mindmap/pie diagrams)
 - Added support for reading `.md` and `.txt` notes with `.md` default for new notes, UTF-8 encoding, and atomic saves
 - Added `vaultPath` config option to point the Global scope at an Obsidian vault recursively (skipping dot-folders) with lazy body loading
-- Added live hot-reload file watching (`NotesWatcher`) for notes, images, and `notes.json` with conflict detection in the editor
+- Added live hot-reload file watching (`NotesWatcher`) for notes, images, and `notes_md.json` with conflict detection in the editor
 - The pinned note sidebar can be scrolled (mouse wheel, scrollbar drag, Shift+wheel for wide diagrams) and resized by dragging its inner edge or corner grip while chat is open
 - Mermaid diagrams now render in the pinned note by default (`mermaidInPinnedNote`)
 - Embedded images now render in the pinned note by default (`imagesInPinnedNote`)
 - Cached parsed/laid-out documents and file metadata to reduce per-frame HUD and GUI overhead
-- Added drag-to-move for the pinned note body, persisted as `pinnedNoteX` / `pinnedNoteY` in `notes.json`
+- Added drag-to-move for the pinned note body, persisted as `pinnedNoteX` / `pinnedNoteY` in `notes_md.json`
 - Added mouse dragging for Mermaid diagram horizontal scrollbars (Shift + wheel still works)
+- Leaving the editor with Esc or Cancel now asks before discarding changes
+- The editor stays open and shows a message when a note can't be saved
+- Fixed notes with a dot in the title being blanked by Reload, and renamed when saved
+- Fixed notes that aren't UTF-8 showing up empty and being overwritten when saved
+- Fixed notes moving to the top folder when Global was switched off and on again
+- Fixed titles longer than 32 characters being cut off in the editor
+- Fixed a mistake in `notes_md.json` resetting every setting
+- Fixed the system editor and viewer options, which never opened anything
+- Fixed the Settings button covering Pin in small windows, and settings text boxes looking empty
+- Removed the `wrapNote` option, which did nothing
+- The mod no longer starts next to the original Notes mod, which it replaces
 - Made resize handles larger and easier to spot, and kept the configured sidebar size when chat is closed
 
 ## Version 3.2.0

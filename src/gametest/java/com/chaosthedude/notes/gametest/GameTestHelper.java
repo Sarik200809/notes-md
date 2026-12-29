@@ -149,6 +149,7 @@ final class GameTestHelper {
 		clickWidget("button \"" + label + "\"", mc -> findButton(mc, label));
 	}
 
+	/** Puts the cursor at the end of the title. */
 	void clickTitleField() {
 		clickWidget("title field", mc -> {
 			for (GuiEventListener child : mc.gui.screen().children()) {
@@ -157,6 +158,26 @@ final class GameTestHelper {
 				}
 			}
 			return null;
+		});
+		press(InputConstants.KEY_END);
+	}
+
+	/** No two buttons may overlap, and none may leave the window. */
+	void checkButtonLayout() {
+		context.runOnClient(mc -> {
+			Screen screen = mc.gui.screen();
+			List<Button> buttons = new ArrayList<>();
+			for (GuiEventListener child : screen.children()) {
+				if (child instanceof Button b && b.visible) {
+					check(b.getY() >= 0 && b.getY() + b.getHeight() <= screen.height, b.getMessage().getString() + " is outside the window");
+					for (Button other : buttons) {
+						check(!b.getRectangle().overlaps(other.getRectangle()),
+								b.getMessage().getString() + " overlaps " + other.getMessage().getString());
+					}
+					buttons.add(b);
+				}
+			}
+			check(!buttons.isEmpty(), "no buttons on " + screen);
 		});
 	}
 

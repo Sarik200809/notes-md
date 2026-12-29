@@ -47,6 +47,7 @@ public class NotesClientGameTest implements FabricClientGameTest {
 			t.run("non-utf8-note-is-readable-and-kept", this::nonUtf8NoteIsReadableAndKept);
 			t.run("global-toggle-keeps-subfolder", this::globalToggleKeepsSubfolder);
 			t.run("same-name-md-and-txt", this::sameNameMdAndTxt);
+			t.run("long-title-is-not-cut-off", this::longTitleIsNotCutOff);
 			t.run("failed-save-keeps-editor-open", this::failedSaveKeepsEditorOpen);
 			t.run("escape-asks-before-discarding", this::escapeAsksBeforeDiscarding);
 			t.run("cancel-asks-before-discarding", this::cancelAsksBeforeDiscarding);
@@ -118,6 +119,7 @@ public class NotesClientGameTest implements FabricClientGameTest {
 
 		t.open(() -> new SelectNoteScreen(null));
 		t.screenshot("note-list");
+		t.checkButtonLayout();
 
 		Note plan = context.computeOnClient(mc -> Note.fromPath(t.vault.resolve("Base plan.md")));
 		t.open(() -> new ViewNoteScreen(null, plan));
@@ -148,6 +150,7 @@ public class NotesClientGameTest implements FabricClientGameTest {
 	private void settingsScreen() {
 		t.open(() -> new NotesConfigScreen(null));
 		t.screenshot("settings");
+		t.checkButtonLayout();
 	}
 
 	// Regression tests: each of these lost or hid something the player wrote
@@ -167,9 +170,13 @@ public class NotesClientGameTest implements FabricClientGameTest {
 
 	private void changeOnDiskIsNoticedAfterRetitling() throws IOException {
 		Path file = t.write("Old title.md", "original");
-		openEditor(file);
+		Note note = openEditor(file);
+		// Let the watcher report the file this test just created
+		context.waitTicks(40);
+		check(t.buttonLabel("Reload") == null, "a note that was just opened has not changed on disk");
 		t.clickTitleField();
 		t.type(" two");
+		checkEquals("Old title two", context.computeOnClient(mc -> note.getTitle()), "title");
 		t.write("Old title.md", "changed by another program");
 		t.waitForButton("Reload");
 		t.click("Reload");
@@ -201,9 +208,19 @@ public class NotesClientGameTest implements FabricClientGameTest {
 		Path file = t.write("Twin.md", "markdown twin");
 		t.write("Twin.txt", "text twin");
 		openEditor(file);
-		t.type("!");
+		t.click("Global");
+		t.click("Global");
 		t.click("Save");
 		checkEquals(List.of("Twin.md", "Twin.txt"), t.vaultFiles(), "files after Save");
+	}
+
+	private void longTitleIsNotCutOff() throws IOException {
+		String title = "Everything I still have to build before winter";
+		openEditor(t.write(title + ".md", "list"));
+		t.clickTitleField();
+		t.type("!");
+		t.click("Save");
+		checkEquals(List.of(title + "!.md"), t.vaultFiles(), "files after adding one character to the title");
 	}
 
 	private void failedSaveKeepsEditorOpen() throws IOException {

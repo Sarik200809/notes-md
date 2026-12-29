@@ -71,7 +71,6 @@ class NotesConfigMigrationTest {
 		NotesConfig.pinnedNoteY = 0.5;
 		NotesConfig.pinnedWidthScale = 0.7;
 		NotesConfig.pinnedHeightScale = 0.8;
-		NotesConfig.wrapNote = false;
 		NotesConfig.vaultPath = "/tmp/vault";
 		NotesConfig.attachmentsPath = "/tmp/attachments";
 		NotesConfig.newNoteExtension = "txt";
@@ -97,7 +96,6 @@ class NotesConfigMigrationTest {
 			assertEquals(-1.0, NotesConfig.pinnedNoteY, 1e-9);
 			assertEquals(0.2, NotesConfig.pinnedWidthScale, 1e-9);
 			assertEquals(1.0, NotesConfig.pinnedHeightScale, 1e-9);
-			assertTrue(NotesConfig.wrapNote);
 			assertEquals("", NotesConfig.vaultPath);
 			assertEquals("", NotesConfig.attachmentsPath);
 			assertEquals("md", NotesConfig.newNoteExtension);

@@ -20,6 +20,7 @@ import com.chaosthedude.notes.note.NoteIndex;
 import com.chaosthedude.notes.note.NotesWatcher;
 import com.chaosthedude.notes.note.Scope;
 import com.chaosthedude.notes.util.FileUtils;
+import com.chaosthedude.notes.util.NotesToast;
 import com.mojang.blaze3d.platform.InputConstants;
 
 import net.fabricmc.api.ClientModInitializer;
@@ -63,6 +64,9 @@ public class Notes implements ClientModInitializer {
 		ClientLifecycleEvents.CLIENT_STARTED.register(client -> {
 			Note.rebuildIndexOnly();
 			syncWatcherState();
+			if (NotesConfig.isFileBroken()) {
+				NotesToast.configBroken();
+			}
 		});
 
 		ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> client.execute(() -> {
@@ -144,16 +148,16 @@ public class Notes implements ClientModInitializer {
 
 	private static Collection<Path> collectActiveWatchedPaths() {
 		List<Path> paths = new ArrayList<>(3);
-		if (pinnedNote != null && pinnedNote.getCanonicalPath() != null) {
-			paths.add(pinnedNote.getCanonicalPath());
+		if (pinnedNote != null && pinnedNote.getDiskPath() != null) {
+			paths.add(pinnedNote.getDiskPath());
 		}
 		Minecraft mc = Minecraft.getInstance();
 		if (mc != null && mc.gui != null) {
 			Screen screen = mc.gui.screen();
 			if (screen instanceof ViewNoteScreen v && v.getNote() != null && v.getNote().getCanonicalPath() != null) {
 				paths.add(v.getNote().getCanonicalPath());
-			} else if (screen instanceof EditNoteScreen e && e.getNote() != null && e.getNote().getCanonicalPath() != null) {
-				paths.add(e.getNote().getCanonicalPath());
+			} else if (screen instanceof EditNoteScreen e && e.getNote() != null && e.getNote().getDiskPath() != null) {
+				paths.add(e.getNote().getDiskPath());
 			}
 		}
 		return paths;
@@ -176,7 +180,7 @@ public class Notes implements ClientModInitializer {
 		if (result.overflowed()) {
 			Note.rebuildIndexOnly();
 			needListRefresh = true;
-			if (pinnedNote != null) {
+			if (pinnedNote != null && !isBeingEdited(pinnedNote, client)) {
 				pinnedNote.reloadFromDisk();
 			}
 			Screen screen = client.gui.screen();
@@ -243,6 +247,8 @@ public class Notes implements ClientModInitializer {
 				if (screen instanceof ViewNoteScreen v) {
 					v.onNoteChangedExternally();
 				}
+			} else if (NotesConfig.isFileBroken()) {
+				NotesToast.configBroken();
 			}
 		}
 
@@ -261,8 +267,8 @@ public class Notes implements ClientModInitializer {
 				continue;
 			}
 
-			// 1. Pinned note
-			if (pinnedNote != null && changedPath.equals(pinnedNote.getCanonicalPath())) {
+			// 1. Pinned note (the editor asks before replacing text that is being typed)
+			if (pinnedNote != null && changedPath.equals(pinnedNote.getDiskPath()) && !isBeingEdited(pinnedNote, client)) {
 				if (change.kind() == NotesWatcher.EventKind.DELETE) {
 					Path renamed = findMatchingContentHash(pinnedNote.getContentHash(), createdNotes);
 					if (renamed != null) {
@@ -290,7 +296,7 @@ public class Notes implements ClientModInitializer {
 					v.onNoteChangedExternally();
 				}
 			} else if (screen instanceof EditNoteScreen e && e.getNote() != null
-					&& changedPath.equals(e.getNote().getCanonicalPath())) {
+					&& changedPath.equals(e.getNote().getDiskPath())) {
 				e.notifyChangedOnDisk();
 			}
 		}
@@ -302,6 +308,10 @@ public class Notes implements ClientModInitializer {
 		if (needListRefresh && client.gui.screen() instanceof SelectNoteScreen selectScreen) {
 			selectScreen.refreshNotesPreservingScroll();
 		}
+	}
+
+	private static boolean isBeingEdited(Note note, Minecraft client) {
+		return client.gui.screen() instanceof EditNoteScreen e && e.getNote() == note;
 	}
 
 	private static Path findMatchingContentHash(String expectedHash, List<Path> createdCandidates) {

@@ -1,12 +1,8 @@
 package com.chaosthedude.notes.util;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Optional;
 
 import net.minecraft.SharedConstants;
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.Font;
 import net.minecraft.client.resources.language.I18n;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
@@ -18,28 +14,6 @@ import net.minecraft.world.level.biome.Biome;
 public final class StringUtils {
 
 	public static final char[] FILTER_CHARS = TextPreserve.FILTER_CHARS;
-	private static final Minecraft CLIENT = Minecraft.getInstance();
-	private static final Font FONT = CLIENT.font;
-
-	public static List<String> wrapToWidth(String str, int wrapWidth) {
-		final List<String> strings = new ArrayList<String>();
-		String temp = "";
-		for (int i = 0; i < str.length(); i++) {
-			char c = str.charAt(i);
-			if (c == '\n' || FONT.width(temp + String.valueOf(c)) >= wrapWidth) {
-				strings.add(temp);
-				temp = "";
-			}
-
-			if (c != '\n') {
-				temp = temp + String.valueOf(c);
-			}
-		}
-
-		strings.add(temp);
-
-		return strings;
-	}
 
 	public static String filter(String s) {
 		return TextPreserve.filter(s);
