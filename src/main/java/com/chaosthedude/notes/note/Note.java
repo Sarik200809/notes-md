@@ -154,10 +154,11 @@ public class Note {
 		Path p = diskFile != null ? diskFile.toPath() : null;
 		if (p != null && Files.isRegularFile(p)) {
 			try {
-				rawText = TextFiles.read(p);
-				loadFailed = false;
+				// Taken before reading, so a write that happens meanwhile still counts as a change
 				lastModified = Files.getLastModifiedTime(p).toMillis();
 				fileSize = Files.size(p);
+				rawText = TextFiles.read(p);
+				loadFailed = false;
 			} catch (IOException e) {
 				Notes.LOGGER.warn("Failed to read note {}", p, e);
 				loadFailed = true;

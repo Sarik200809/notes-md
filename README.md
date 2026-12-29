@@ -106,10 +106,11 @@ Settings live in `.minecraft/config/notes_md.json`. Each option has a comment ne
 Requires JDK 25.
 
 ```sh
-./gradlew test build
+./gradlew build               # mod JAR + unit tests
+./gradlew runClientGameTest   # starts the game, clicks through the mod, saves screenshots
 ```
 
-The mod JAR is written to `build/libs/`.
+The mod JAR is written to `build/libs/`, the screenshots to `build/run/clientGameTest/screenshots/`.
 
 ## License
 

@@ -50,6 +50,7 @@ public class NotesClientGameTest implements FabricClientGameTest {
 			t.run("long-title-is-not-cut-off", this::longTitleIsNotCutOff);
 			t.run("failed-save-keeps-editor-open", this::failedSaveKeepsEditorOpen);
 			t.run("escape-asks-before-discarding", this::escapeAsksBeforeDiscarding);
+			t.run("pinned-note-keeps-typed-text-when-file-changes", this::pinnedNoteKeepsTypedTextWhenFileChanges);
 			t.run("cancel-asks-before-discarding", this::cancelAsksBeforeDiscarding);
 			t.run("escape-without-edits-just-closes", this::escapeWithoutEditsJustCloses);
 			t.run("resize-keeps-inserted-text", this::resizeKeepsInsertedText);
@@ -254,6 +255,20 @@ public class NotesClientGameTest implements FabricClientGameTest {
 		check(t.screen() == null, "Yes should close the editor, got " + t.screen());
 		checkEquals("draft", body(note), "text after answering Yes");
 		checkEquals("draft", t.read("Draft.md"), "file after answering Yes");
+	}
+
+	private void pinnedNoteKeepsTypedTextWhenFileChanges() throws IOException {
+		Path file = t.write("Pinned.md", "pinned");
+		Note note = openEditor(file);
+		context.runOnClient(mc -> Notes.pinnedNote = note);
+		t.type("typed ");
+		String edited = body(note);
+		t.press(InputConstants.KEY_ESCAPE);
+		t.write("Pinned.md", "changed by another program");
+		context.waitTicks(40);
+		t.click("No");
+		checkEquals(edited, body(note), "text after the file changed");
+		t.waitForButton("Reload");
 	}
 
 	private void cancelAsksBeforeDiscarding() throws IOException {

@@ -11,6 +11,7 @@ import org.apache.logging.log4j.Logger;
 
 import com.chaosthedude.notes.config.NotesConfig;
 import com.chaosthedude.notes.gui.EditNoteScreen;
+import com.chaosthedude.notes.gui.NotesConfirmScreen;
 import com.chaosthedude.notes.gui.PinnedNoteHud;
 import com.chaosthedude.notes.gui.SelectNoteScreen;
 import com.chaosthedude.notes.gui.ViewNoteScreen;
@@ -311,7 +312,9 @@ public class Notes implements ClientModInitializer {
 	}
 
 	private static boolean isBeingEdited(Note note, Minecraft client) {
-		return client.gui.screen() instanceof EditNoteScreen e && e.getNote() == note;
+		Screen screen = client.gui.screen();
+		return (screen instanceof EditNoteScreen e && e.getNote() == note)
+				|| (screen instanceof NotesConfirmScreen c && c.getEditedNote() == note);
 	}
 
 	private static Path findMatchingContentHash(String expectedHash, List<Path> createdCandidates) {

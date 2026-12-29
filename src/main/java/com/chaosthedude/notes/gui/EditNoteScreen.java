@@ -149,7 +149,7 @@ public class EditNoteScreen extends Screen {
 				// The banner may have been missed while the question was on screen
 				notifyChangedOnDisk();
 			}
-		}, Component.translatable("notes.confirmDiscard"), Component.literal(note.getTitle())));
+		}, Component.translatable("notes.confirmDiscard"), Component.literal(note.getTitle()), note));
 	}
 
 	private boolean hasUnsavedEdits() {
