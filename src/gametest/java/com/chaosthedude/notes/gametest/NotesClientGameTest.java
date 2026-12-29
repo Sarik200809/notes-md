@@ -1,0 +1,268 @@
+package com.chaosthedude.notes.gametest;
+
+import static com.chaosthedude.notes.gametest.GameTestHelper.check;
+import static com.chaosthedude.notes.gametest.GameTestHelper.checkEquals;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+
+import com.chaosthedude.notes.Notes;
+import com.chaosthedude.notes.gui.EditNoteScreen;
+import com.chaosthedude.notes.gui.NotesConfigScreen;
+import com.chaosthedude.notes.gui.SelectNoteScreen;
+import com.chaosthedude.notes.gui.ViewNoteScreen;
+import com.chaosthedude.notes.note.Note;
+import com.chaosthedude.notes.note.Scope;
+import com.mojang.blaze3d.platform.InputConstants;
+
+import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
+import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
+import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
+
+/** In-game tests. Run with {@code ./gradlew runClientGameTest}. */
+public class NotesClientGameTest implements FabricClientGameTest {
+
+	private ClientGameTestContext context;
+	private GameTestHelper t;
+
+	@Override
+	public void runTest(ClientGameTestContext context) {
+		this.context = context;
+		this.t = new GameTestHelper(context);
+
+		try (TestSingleplayerContext world = context.worldBuilder().create()) {
+			world.getConnection().waitForChunksRender();
+
+			t.run("create-note", this::createNote);
+			t.run("browse-and-render", this::browseAndRender);
+			t.run("pinned-hud", this::pinnedHud);
+			t.run("settings-screen", this::settingsScreen);
+
+			t.run("reload-keeps-note-with-dot-in-title", this::reloadKeepsNoteWithDotInTitle);
+			t.run("change-on-disk-is-noticed-after-retitling", this::changeOnDiskIsNoticedAfterRetitling);
+			t.run("non-utf8-note-is-readable-and-kept", this::nonUtf8NoteIsReadableAndKept);
+			t.run("global-toggle-keeps-subfolder", this::globalToggleKeepsSubfolder);
+			t.run("same-name-md-and-txt", this::sameNameMdAndTxt);
+			t.run("failed-save-keeps-editor-open", this::failedSaveKeepsEditorOpen);
+			t.run("escape-asks-before-discarding", this::escapeAsksBeforeDiscarding);
+			t.run("cancel-asks-before-discarding", this::cancelAsksBeforeDiscarding);
+			t.run("escape-without-edits-just-closes", this::escapeWithoutEditsJustCloses);
+			t.run("resize-keeps-inserted-text", this::resizeKeepsInsertedText);
+		}
+
+		t.finish();
+	}
+
+	private Note openEditor(Path file) {
+		Note note = context.computeOnClient(mc -> Note.fromPath(file));
+		t.open(() -> new EditNoteScreen(null, note));
+		return note;
+	}
+
+	private String body(Note note) {
+		return context.computeOnClient(mc -> note.getRawText());
+	}
+
+	// Everyday use
+
+	private void createNote() throws IOException {
+		t.open(() -> new SelectNoteScreen(null));
+		t.click("New");
+		// A new note belongs to the current world unless Global is turned on
+		t.click("Global");
+		t.clickTitleField();
+		t.type(" one");
+		context.runOnClient(mc -> mc.gui.screen().setFocused(mc.gui.screen().children().get(1)));
+		t.type("hello from the game");
+		t.screenshot("editor-new-note");
+		t.click("Save");
+		check(t.screen() instanceof ViewNoteScreen, "saving should open the viewer, got " + t.screen());
+		checkEquals(List.of("New Note one.md"), t.vaultFiles(), "files");
+		checkEquals("hello from the game", t.read("New Note one.md"), "saved text");
+	}
+
+	private void browseAndRender() throws IOException {
+		t.write("Base plan.md", """
+				# Base plan
+
+				Some **bold**, *italic*, ==highlighted== and `inline code`, a #tag and a [[Farm|link to the farm]].
+
+				- [x] Dig the storage room
+				- [ ] Build the iron farm
+				- [ ] Light up the caves
+
+				> [!warning] Creepers
+				> Keep the doors closed.
+
+				| Item | Count |
+				| --- | ---: |
+				| Iron | 128 |
+				| Redstone | 64 |
+				""");
+		Path diagrams = t.write("Diagrams.md", """
+				# Diagrams
+
+				```mermaid
+				flowchart LR
+				  Mine --> Smelt --> Build
+				  Smelt --> Trade
+				```
+
+				Inline math: $a^2 + b^2 = c^2$
+				""");
+		t.write("Farms/Farm.md", "# Farm\n\nWheat and carrots.\n");
+
+		t.open(() -> new SelectNoteScreen(null));
+		t.screenshot("note-list");
+
+		Note plan = context.computeOnClient(mc -> Note.fromPath(t.vault.resolve("Base plan.md")));
+		t.open(() -> new ViewNoteScreen(null, plan));
+		t.screenshot("viewer-markdown");
+		check(context.computeOnClient(mc -> plan.toggleTaskLine(5, ' ')), "ticking a task should work");
+		check(t.read("Base plan.md").contains("- [x] Build the iron farm"), "ticked task should be saved");
+
+		t.open(() -> new ViewNoteScreen(null, Note.fromPath(diagrams)));
+		t.screenshot("viewer-mermaid");
+
+		openEditor(diagrams);
+		t.screenshot("editor");
+		t.click("Preview");
+		t.screenshot("editor-preview");
+	}
+
+	private void pinnedHud() throws IOException {
+		Path file = t.write("Shopping.md", "# Shopping\n\n- [ ] Iron\n- [x] Wood\n- [ ] Coal\n");
+		context.runOnClient(mc -> {
+			Notes.pinnedNote = Note.fromPath(file);
+			mc.gui.setScreen(null);
+		});
+		t.screenshot("pinned-hud");
+		t.write("Shopping.md", "# Shopping\n\nall done\n");
+		t.waitUntil("the pinned note to pick up the change on disk", mc -> Notes.pinnedNote != null && Notes.pinnedNote.getRawText().contains("all done"));
+	}
+
+	private void settingsScreen() {
+		t.open(() -> new NotesConfigScreen(null));
+		t.screenshot("settings");
+	}
+
+	// Regression tests: each of these lost or hid something the player wrote
+
+	private void reloadKeepsNoteWithDotInTitle() throws IOException {
+		Path file = t.write("v1.2 plan.md", "first version");
+		Note note = openEditor(file);
+		t.write("v1.2 plan.md", "second version, longer");
+		t.waitForButton("Reload");
+		t.screenshot("changed-on-disk-banner");
+		t.click("Reload");
+		checkEquals("second version, longer", body(note), "text after Reload");
+		t.click("Save");
+		checkEquals(List.of("v1.2 plan.md"), t.vaultFiles(), "files after Save");
+		checkEquals("second version, longer", t.read("v1.2 plan.md"), "file after Save");
+	}
+
+	private void changeOnDiskIsNoticedAfterRetitling() throws IOException {
+		Path file = t.write("Old title.md", "original");
+		openEditor(file);
+		t.clickTitleField();
+		t.type(" two");
+		t.write("Old title.md", "changed by another program");
+		t.waitForButton("Reload");
+		t.click("Reload");
+		t.click("Save");
+		checkEquals(List.of("Old title.md"), t.vaultFiles(), "files after Reload and Save");
+		checkEquals("changed by another program", t.read("Old title.md"), "file after Reload and Save");
+	}
+
+	private void nonUtf8NoteIsReadableAndKept() throws IOException {
+		Path file = t.writeBytes("Cafe.txt", "Caf\u00e9 costs \u00a35".getBytes(StandardCharsets.ISO_8859_1));
+		Note note = openEditor(file);
+		checkEquals("Caf\u00e9 costs \u00a35", body(note), "text of a Latin-1 note");
+		t.click("Save");
+		checkEquals("Caf\u00e9 costs \u00a35", context.computeOnClient(mc -> Note.fromPath(file).getRawText()), "text after Save");
+	}
+
+	private void globalToggleKeepsSubfolder() throws IOException {
+		Path file = t.write("Farms/Wheat.md", "seeds");
+		openEditor(file);
+		checkEquals("Global: On", t.buttonLabel("Global"), "scope button");
+		t.click("Global");
+		checkEquals("Global: Off", t.buttonLabel("Global"), "scope button");
+		t.click("Global");
+		t.click("Save");
+		checkEquals(List.of("Farms/Wheat.md"), t.vaultFiles(), "files after switching Global off and on");
+	}
+
+	private void sameNameMdAndTxt() throws IOException {
+		Path file = t.write("Twin.md", "markdown twin");
+		t.write("Twin.txt", "text twin");
+		openEditor(file);
+		t.type("!");
+		t.click("Save");
+		checkEquals(List.of("Twin.md", "Twin.txt"), t.vaultFiles(), "files after Save");
+	}
+
+	private void failedSaveKeepsEditorOpen() throws IOException {
+		// A file where the folder should be makes every write fail, on any system and for any user
+		Path blocker = t.write("blocker.txt", "not a folder");
+		File impossibleDir = blocker.resolve("sub").toFile();
+		Note note = context.computeOnClient(mc -> new Note("Lost", "", Scope.GLOBAL, impossibleDir, "md"));
+		t.open(() -> EditNoteScreen.forUnsavedNote(null, note));
+		context.runOnClient(mc -> mc.gui.screen().setFocused(mc.gui.screen().children().get(1)));
+		t.type("precious text");
+		t.click("Save");
+		t.screenshot("save-failed");
+		check(t.screen() instanceof EditNoteScreen, "editor should stay open when saving fails, got " + t.screen());
+		checkEquals("precious text", body(note), "text after a failed save");
+	}
+
+	private void escapeAsksBeforeDiscarding() throws IOException {
+		Path file = t.write("Draft.md", "draft");
+		Note note = openEditor(file);
+		t.type("more ");
+		String edited = body(note);
+		check(!"draft".equals(edited), "typing should change the note");
+		t.press(InputConstants.KEY_ESCAPE);
+		check(t.screen() != null, "Esc threw the edits away without asking");
+		t.screenshot("discard-confirmation");
+		t.click("No");
+		check(t.screen() instanceof EditNoteScreen, "No should go back to the editor, got " + t.screen());
+		checkEquals(edited, body(note), "text after answering No");
+		t.press(InputConstants.KEY_ESCAPE);
+		t.click("Yes");
+		check(t.screen() == null, "Yes should close the editor, got " + t.screen());
+		checkEquals("draft", body(note), "text after answering Yes");
+		checkEquals("draft", t.read("Draft.md"), "file after answering Yes");
+	}
+
+	private void cancelAsksBeforeDiscarding() throws IOException {
+		Path file = t.write("Draft.md", "draft");
+		openEditor(file);
+		t.type("more ");
+		t.click("Cancel");
+		check(t.screen() != null, "Cancel threw the edits away without asking");
+		t.click("Yes");
+		check(t.screen() == null, "Yes should close the editor, got " + t.screen());
+		checkEquals("draft", t.read("Draft.md"), "file after answering Yes");
+	}
+
+	private void escapeWithoutEditsJustCloses() throws IOException {
+		openEditor(t.write("Tabs.md", "a\tb\r\nc"));
+		t.press(InputConstants.KEY_ESCAPE);
+		check(t.screen() == null, "Esc should close an unchanged note, got " + t.screen());
+		checkEquals("a\tb\r\nc", t.read("Tabs.md"), "file");
+	}
+
+	private void resizeKeepsInsertedText() throws IOException {
+		Note note = openEditor(t.write("Where.md", ""));
+		t.click("Coordinates");
+		context.runOnClient(mc -> mc.gui.screen().resize(mc.gui.screen().width, mc.gui.screen().height));
+		context.waitTicks(2);
+		check(body(note).matches("-?\\d+, -?\\d+, -?\\d+"), "coordinates should survive a window resize, got <" + body(note) + ">");
+	}
+
+}
