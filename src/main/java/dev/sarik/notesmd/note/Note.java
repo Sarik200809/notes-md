@@ -1031,6 +1031,442 @@ public class Note {
 		return listCurrentNotes();
 	}
 
+	/** One existing folder (empty or not) below a scope root; {@code relativePath} uses {@code /} separators. */
+	public record FolderEntry(NoteScope scope, String relativePath) {
+	}
+
+	/**
+	 * Pure-Java folder-path validation. Normalizes {@code \} to {@code /}, collapses repeated
+	 * {@code /}, and strips leading/trailing {@code /} and whitespace, then requires every
+	 * segment to be a usable folder name (no {@code .}/{@code ..}, no hidden dot folders, no
+	 * trailing dot/space, no control or forbidden characters, no Windows reserved names).
+	 */
+	public static boolean isValidFolderPath(String relativePath) {
+		String normalized = normalizeFolderPath(relativePath);
+		if (normalized.isEmpty()) {
+			return false;
+		}
+		for (String segment : normalized.split("/", -1)) {
+			if (segment.isEmpty() || segment.equals(".") || segment.equals("..")) {
+				return false;
+			}
+			if (segment.startsWith(".") || segment.endsWith(".") || segment.endsWith(" ")) {
+				return false;
+			}
+			for (int i = 0; i < segment.length(); i++) {
+				char c = segment.charAt(i);
+				if (c < 0x20 || c == 0x7F || ":*?\"<>|".indexOf(c) >= 0) {
+					return false;
+				}
+			}
+			int dot = segment.indexOf('.');
+			String stem = (dot >= 0 ? segment.substring(0, dot) : segment).toUpperCase(Locale.ROOT);
+			if (WINDOWS_RESERVED_NAMES.contains(stem)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	static String normalizeFolderPath(String relativePath) {
+		if (relativePath == null) {
+			return "";
+		}
+		String path = relativePath.replace('\\', '/').replaceAll("/{2,}", "/");
+		int start = 0;
+		int end = path.length();
+		while (start < end && (path.charAt(start) == '/' || Character.isWhitespace(path.charAt(start)))) {
+			start++;
+		}
+		while (end > start && (path.charAt(end - 1) == '/' || Character.isWhitespace(path.charAt(end - 1)))) {
+			end--;
+		}
+		return path.substring(start, end);
+	}
+
+	private static Path resolveFolderUnder(Path root, String normalized) {
+		if (root == null || normalized == null || normalized.isEmpty()) {
+			return null;
+		}
+		Path rootCanon = StoragePaths.canonicalize(root.toAbsolutePath().normalize());
+		if (rootCanon == null) {
+			return null;
+		}
+		Path resolved = rootCanon.resolve(normalized).normalize();
+		return resolved.startsWith(rootCanon) && !resolved.equals(rootCanon) ? resolved : null;
+	}
+
+	/** Every subdirectory below {@code root} (empty or not), sorted, {@code /} separated, hidden dirs skipped. */
+	static List<String> listFoldersUnder(Path root) {
+		if (root == null || !Files.isDirectory(root)) {
+			return List.of();
+		}
+		Path rootCanon = StoragePaths.canonicalize(root);
+		if (rootCanon == null) {
+			rootCanon = root.toAbsolutePath().normalize();
+		}
+		Path rootPath = rootCanon;
+		List<String> folders = new ArrayList<>();
+		try {
+			Files.walkFileTree(rootPath, EnumSet.noneOf(FileVisitOption.class), MAX_WALK_DEPTH, new SimpleFileVisitor<>() {
+				@Override
+				public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+					if (!dir.equals(rootPath)) {
+						Path fn = dir.getFileName();
+						if (fn != null && StoragePaths.isHiddenOrSystemDir(fn.toString())) {
+							return FileVisitResult.SKIP_SUBTREE;
+						}
+						folders.add(rootPath.relativize(dir).toString().replace('\\', '/'));
+					}
+					return FileVisitResult.CONTINUE;
+				}
+
+				@Override
+				public FileVisitResult visitFileFailed(Path file, IOException exc) {
+					return FileVisitResult.CONTINUE;
+				}
+			});
+		} catch (IOException ignored) {
+		}
+		return folders.stream().distinct()
+				.sorted(String.CASE_INSENSITIVE_ORDER.thenComparing(Comparator.naturalOrder()))
+				.toList();
+	}
+
+	static boolean createFolderUnder(Path root, String relativePath) {
+		if (root == null || !isValidFolderPath(relativePath)) {
+			return false;
+		}
+		Path target = resolveFolderUnder(root, normalizeFolderPath(relativePath));
+		if (target == null) {
+			return false;
+		}
+		try {
+			Files.createDirectories(target);
+			return Files.isDirectory(target);
+		} catch (IOException e) {
+			return false;
+		}
+	}
+
+	static boolean renameFolderUnder(Path root, String oldRel, String newRel) {
+		if (root == null || !isValidFolderPath(oldRel) || !isValidFolderPath(newRel)) {
+			return false;
+		}
+		String oldNorm = normalizeFolderPath(oldRel);
+		String newNorm = normalizeFolderPath(newRel);
+		if (oldNorm.equals(newNorm)) {
+			return true;
+		}
+		Path src = resolveFolderUnder(root, oldNorm);
+		Path dst = resolveFolderUnder(root, newNorm);
+		if (src == null || dst == null || !Files.isDirectory(src)) {
+			return false;
+		}
+		boolean sameFile = false;
+		try {
+			sameFile = Files.isSameFile(src, dst);
+		} catch (IOException ignored) {
+		}
+		Path srcCanon = StoragePaths.canonicalize(src);
+		Path dstCanon = StoragePaths.canonicalize(dst);
+		if (!sameFile && srcCanon != null && dstCanon != null && dstCanon.startsWith(srcCanon)) {
+			return false;
+		}
+		if (Files.exists(dst) && !sameFile) {
+			return false;
+		}
+		try {
+			if (dst.getParent() != null) {
+				Files.createDirectories(dst.getParent());
+			}
+			Files.move(src, dst);
+			return true;
+		} catch (IOException e) {
+			return false;
+		}
+	}
+
+	static boolean deleteFolderUnder(Path root, String rel, Path trashVault) {
+		if (root == null || !isValidFolderPath(rel)) {
+			return false;
+		}
+		Path target = resolveFolderUnder(root, normalizeFolderPath(rel));
+		if (target == null || !Files.isDirectory(target)) {
+			return false;
+		}
+		if (trashVault != null) {
+			List<Path> files = new ArrayList<>();
+			List<Path> dirs = new ArrayList<>();
+			try {
+				Files.walkFileTree(target, new SimpleFileVisitor<>() {
+					@Override
+					public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+						dirs.add(dir);
+						return FileVisitResult.CONTINUE;
+					}
+
+					@Override
+					public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+						if (attrs.isRegularFile()) {
+							files.add(file);
+						}
+						return FileVisitResult.CONTINUE;
+					}
+
+					@Override
+					public FileVisitResult visitFileFailed(Path file, IOException exc) {
+						return FileVisitResult.CONTINUE;
+					}
+				});
+			} catch (IOException e) {
+				return false;
+			}
+			try {
+				for (Path file : files) {
+					Obsidian.moveToTrash(trashVault, file);
+				}
+			} catch (IOException e) {
+				return false;
+			}
+			dirs.sort(Comparator.comparingInt(Path::getNameCount).reversed());
+			for (Path dir : dirs) {
+				try {
+					Files.deleteIfExists(dir);
+				} catch (IOException e) {
+					return false;
+				}
+			}
+			return !Files.exists(target);
+		}
+		List<Path> all = new ArrayList<>();
+		try {
+			Files.walkFileTree(target, new SimpleFileVisitor<>() {
+				@Override
+				public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+					all.add(dir);
+					return FileVisitResult.CONTINUE;
+				}
+
+				@Override
+				public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+					all.add(file);
+					return FileVisitResult.CONTINUE;
+				}
+
+				@Override
+				public FileVisitResult visitFileFailed(Path file, IOException exc) {
+					return FileVisitResult.CONTINUE;
+				}
+			});
+		} catch (IOException e) {
+			return false;
+		}
+		all.sort(Comparator.comparingInt(Path::getNameCount).reversed());
+		for (Path path : all) {
+			try {
+				Files.deleteIfExists(path);
+			} catch (IOException e) {
+				return false;
+			}
+		}
+		return !Files.exists(target);
+	}
+
+	/** Every folder (empty or not) in the active world/server scope and in Global scope. */
+	public static List<FolderEntry> listCurrentFolders() {
+		List<FolderEntry> folders = new ArrayList<>();
+		if (NoteScope.hasValidWorldScope()) {
+			NoteScope activeScope = NoteScope.currentWorldScope();
+			for (String rel : listFoldersInScope(activeScope)) {
+				folders.add(new FolderEntry(activeScope, rel));
+			}
+		}
+		for (String rel : listFoldersInScope(NoteScope.GLOBAL)) {
+			folders.add(new FolderEntry(NoteScope.GLOBAL, rel));
+		}
+		return folders;
+	}
+
+	public static List<String> listFoldersInScope(NoteScope scope) {
+		NoteScope resolvedScope = scope != null ? scope : NoteScope.GLOBAL;
+		File dir = resolvedScope.currentSaveDirectory();
+		if (dir == null) {
+			return List.of();
+		}
+		return listFoldersUnder(dir.toPath());
+	}
+
+	public static boolean createFolder(NoteScope scope, String relativePath) {
+		if (!isValidFolderPath(relativePath)) {
+			return false;
+		}
+		String normalized = normalizeFolderPath(relativePath);
+		NoteScope resolvedScope = scope != null ? scope : NoteScope.GLOBAL;
+		File target = NoteScope.folderInScope(resolvedScope, normalized);
+		if (target == null) {
+			return false;
+		}
+		try {
+			Files.createDirectories(target.toPath());
+		} catch (IOException e) {
+			return false;
+		}
+		NotesMd.syncWatcherRoots();
+		return true;
+	}
+
+	public static boolean renameFolder(NoteScope scope, String oldRelativePath, String newRelativePath) {
+		if (!isValidFolderPath(oldRelativePath) || !isValidFolderPath(newRelativePath)) {
+			return false;
+		}
+		String oldNorm = normalizeFolderPath(oldRelativePath);
+		String newNorm = normalizeFolderPath(newRelativePath);
+		if (oldNorm.equals(newNorm)) {
+			return true;
+		}
+		NoteScope resolvedScope = scope != null ? scope : NoteScope.GLOBAL;
+		File srcFile = NoteScope.folderInScope(resolvedScope, oldNorm);
+		File dstFile = NoteScope.folderInScope(resolvedScope, newNorm);
+		if (srcFile == null || dstFile == null) {
+			return false;
+		}
+		Path src = srcFile.toPath();
+		Path dst = dstFile.toPath();
+		if (!Files.isDirectory(src)) {
+			return false;
+		}
+		Path srcCanon = StoragePaths.canonicalize(src);
+		Path dstCanon = StoragePaths.canonicalize(dst);
+		boolean sameFile = false;
+		try {
+			sameFile = Files.isSameFile(src, dst);
+		} catch (IOException ignored) {
+		}
+		if (!sameFile && srcCanon != null && dstCanon != null && dstCanon.startsWith(srcCanon)) {
+			return false;
+		}
+		if (Files.exists(dst) && !sameFile) {
+			return false;
+		}
+		try {
+			if (dst.getParent() != null) {
+				Files.createDirectories(dst.getParent());
+			}
+			Files.move(src, dst);
+		} catch (IOException e) {
+			return false;
+		}
+		if (NotesMd.pinnedNote != null) {
+			Path pinnedPath = NotesMd.pinnedNote.getDiskPath();
+			if (pinnedPath != null && srcCanon != null) {
+				Path pinnedCanon = StoragePaths.canonicalize(pinnedPath);
+				if (pinnedCanon != null && pinnedCanon.startsWith(srcCanon)) {
+					NotesMd.pinnedNote.repointPath(dst.resolve(srcCanon.relativize(pinnedCanon)));
+				}
+			}
+		}
+		rebuildIndexOnly();
+		NotesMd.syncWatcherRoots();
+		return true;
+	}
+
+	public static boolean deleteFolder(NoteScope scope, String relativePath) {
+		if (!isValidFolderPath(relativePath)) {
+			return false;
+		}
+		String normalized = normalizeFolderPath(relativePath);
+		NoteScope resolvedScope = scope != null ? scope : NoteScope.GLOBAL;
+		File targetFile = NoteScope.folderInScope(resolvedScope, normalized);
+		File rootFile = resolvedScope.currentSaveDirectory();
+		if (targetFile == null || rootFile == null) {
+			return false;
+		}
+		Path target = targetFile.toPath();
+		Path rootCanon = StoragePaths.canonicalize(rootFile.toPath());
+		Path targetCanon = StoragePaths.canonicalize(target);
+		if (!Files.isDirectory(target) || rootCanon == null || targetCanon == null
+				|| !targetCanon.startsWith(rootCanon) || targetCanon.equals(rootCanon)) {
+			return false;
+		}
+		Path trashVault = null;
+		if (resolvedScope == NoteScope.GLOBAL) {
+			Path vault = NoteScope.obsidianVaultFor(target);
+			if (vault != null && Obsidian.keepsDeletedNotes(vault)) {
+				trashVault = vault;
+			}
+		}
+		if (!deleteFolderUnder(rootCanon, normalized, trashVault)) {
+			return false;
+		}
+		if (NotesMd.pinnedNote != null && NotesMd.pinnedNote.getDiskPath() != null
+				&& NotesMd.pinnedNote.getDiskPath().startsWith(targetCanon)) {
+			NotesMd.pinnedNote = null;
+			dev.sarik.notesmd.gui.PinnedNoteHud.clearCachedState();
+		}
+		rebuildIndexOnly();
+		NotesMd.syncWatcherRoots();
+		return true;
+	}
+
+	/**
+	 * Moves this note's file into {@code targetRelativeFolder} (null/blank means the scope root)
+	 * within {@code this.scope}, preserving its exact bytes/encoding.
+	 */
+	public boolean moveToFolder(String targetRelativeFolder) {
+		if (diskFile == null || !diskFile.isFile()) {
+			return false;
+		}
+		String normalized = "";
+		if (targetRelativeFolder != null && !targetRelativeFolder.isBlank()) {
+			normalized = normalizeFolderPath(targetRelativeFolder);
+			if (!normalized.isEmpty() && !isValidFolderPath(normalized)) {
+				return false;
+			}
+		}
+		File targetDir = NoteScope.folderInScope(this.scope, normalized);
+		if (targetDir == null) {
+			return false;
+		}
+		Path oldCanon = StoragePaths.canonicalize(diskFile.toPath());
+		Path targetDirCanon = StoragePaths.canonicalize(targetDir.toPath());
+		Path parentCanon = diskFile.getParentFile() != null
+				? StoragePaths.canonicalize(diskFile.getParentFile().toPath())
+				: null;
+		if (targetDirCanon != null && targetDirCanon.equals(parentCanon)) {
+			return true;
+		}
+		try {
+			Files.createDirectories(targetDir.toPath());
+			File targetFile = new File(targetDir, uncollidingSaveName(targetDir, title, diskPath) + "." + extension);
+			Files.move(diskFile.toPath(), targetFile.toPath());
+			Path newCanon = StoragePaths.canonicalize(targetFile.toPath());
+			if (oldCanon != null) {
+				NoteIndex.INSTANCE.removeFile(oldCanon);
+			}
+			this.saveDir = targetDir;
+			this.saveFile = targetFile;
+			this.relativeFolder = computeRelativeFolder(targetDir, this.scope);
+			setDiskFile(targetFile, this.scope);
+			this.title = StoragePaths.baseName(targetFile);
+			this.canonicalPath = newCanon;
+			this.lastModified = Files.getLastModifiedTime(targetFile.toPath()).toMillis();
+			this.fileSize = Files.size(targetFile.toPath());
+			this.cachedLastModifiedStr = null;
+			NotesMd.recordSelfWrite(newCanon, this.lastModified, this.fileSize);
+			NoteIndex.INSTANCE.indexFile(newCanon, scopeRootForIndex(this.scope));
+			NotesMd.onNoteSaved(this);
+			if (NotesMd.pinnedNote != null && NotesMd.pinnedNote != this && oldCanon != null
+					&& oldCanon.equals(NotesMd.pinnedNote.getDiskPath())) {
+				NotesMd.pinnedNote.repointPath(newCanon);
+			}
+			return true;
+		} catch (Exception e) {
+			NotesMd.LOGGER.warn("Failed to move note {} to folder '{}'", diskFile, targetRelativeFolder, e);
+			return false;
+		}
+	}
+
 	/** Rebuilds {@link NoteIndex} from directory metadata only (never reads file contents). */
 	public static void rebuildIndexOnly() {
 		NoteScope.clearAttachmentsCache();

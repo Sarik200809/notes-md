@@ -1,5 +1,7 @@
 package dev.sarik.notesmd.gui;
 
+import java.io.File;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
@@ -10,6 +12,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import dev.sarik.notesmd.NotesMd;
 import dev.sarik.notesmd.config.NotesConfig;
@@ -18,6 +21,9 @@ import dev.sarik.notesmd.note.Note;
 import dev.sarik.notesmd.note.NoteIndex;
 import dev.sarik.notesmd.note.NoteScope;
 import dev.sarik.notesmd.util.NotesToast;
+import dev.sarik.notesmd.util.StoragePaths;
+
+import com.mojang.blaze3d.platform.InputConstants;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -26,6 +32,7 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.util.FormattedCharSequence;
 
 /**
@@ -45,6 +52,10 @@ public class NoteListScreen extends Screen {
 	private static final int ACTION_HEIGHT = 16;
 	private static final int BANNER_HEIGHT = 22;
 	private static final int DISK_CHECK_TICKS = 20;
+	private static final int NEW_FOLDER_SIZE = 18;
+	// How far the mouse moves with the button down before a click on a note becomes a drag
+	private static final double DRAG_DISTANCE = 4.0;
+	private static final int DRAG_PILL_WIDTH = 140;
 
 	private enum ScopeFilter {
 		ALL, GLOBAL, WORLD
@@ -62,6 +73,7 @@ public class NoteListScreen extends Screen {
 
 	// Kept here because every return to this screen rebuilds the widgets
 	private List<Note> notes = List.of();
+	private List<Note.FolderEntry> folders = List.of();
 	private Note activeNote;
 	// The note whose missing link is being written in the editor
 	private Note linkOrigin;
@@ -81,11 +93,22 @@ public class NoteListScreen extends Screen {
 	private boolean inVault;
 	private int ticks;
 
+	// The open actions of a folder, or null
+	private GuiDraw.PopupMenu folderMenu;
+	// The note the mouse button went down on, dragged once the mouse has moved far enough
+	private Note dragNote;
+	private double dragStartX;
+	private double dragStartY;
+	private boolean dragging;
+	// The folder the dragged note would land in, "" for the top, or null for nowhere
+	private String dropTarget;
+
 	private NoteTitleBox searchBox;
 	private NoteListWidget list;
 	private MarkdownView markdownView;
 	private ScopeTab[] tabs;
 	private FlatButton newButton;
+	private NewFolderButton newFolderButton;
 	private FlatButton backButton;
 	private FlatButton pinButton;
 	private FlatButton editButton;
@@ -147,6 +170,8 @@ public class NoteListScreen extends Screen {
 	@Override
 	protected void init() {
 		linkOrigin = null;
+		folderMenu = null;
+		endDrag();
 		sidebarWidth = width < NARROW_WIDTH ? NARROW_SIDEBAR : Math.min(200, Math.max(150, width / 3));
 		readerX = MARGIN + sidebarWidth + PANE_GAP;
 		readerWidth = width - readerX - MARGIN;
@@ -163,11 +188,13 @@ public class NoteListScreen extends Screen {
 				() -> minecraft.gui.setScreen(new NotesConfigScreen(this)));
 		addButton(closeX, TOP_Y, closeWidth, TOP_HEIGHT, "notes_md.close", this::onClose);
 
-		searchBox = addRenderableWidget(new NoteTitleBox(font, MARGIN + 7, PANE_Y + 7, sidebarWidth - 14, 18,
-				Component.translatable("notes_md.search")));
+		searchBox = addRenderableWidget(new NoteTitleBox(font, MARGIN + 7, PANE_Y + 7,
+				sidebarWidth - 14 - NEW_FOLDER_SIZE - 3, 18, Component.translatable("notes_md.search")));
 		searchBox.setHint(Component.translatable("notes_md.search").withColor(GuiDraw.TEXT_MUTED & 0xFFFFFF));
 		searchBox.setValue(query);
 		searchBox.setResponder(this::onSearch);
+		newFolderButton = addRenderableWidget(new NewFolderButton(MARGIN + sidebarWidth - 7 - NEW_FOLDER_SIZE, PANE_Y + 7,
+				() -> openNewFolder(selectedFolder)));
 
 		loadNotes();
 		addTabs();
@@ -315,8 +342,10 @@ public class NoteListScreen extends Screen {
 		// Stable, so the rest stay newest first
 		loaded.sort(Comparator.comparing((Note note) -> !note.isPinned()));
 		notes = loaded;
-		// Its last note may have been moved or deleted
-		if (!selectedFolder.isEmpty() && notes.stream().noneMatch(note -> isInside(folderOf(note), selectedFolder))) {
+		folders = Note.listCurrentFolders();
+		// It may have been moved or deleted
+		if (!selectedFolder.isEmpty() && notes.stream().noneMatch(note -> isInside(folderOf(note), selectedFolder))
+				&& folders.stream().noneMatch(folder -> isInside(folder.relativePath(), selectedFolder))) {
 			selectedFolder = "";
 			cursorFolder = "";
 			updateNewTooltip();
@@ -359,7 +388,29 @@ public class NoteListScreen extends Screen {
 
 	private List<NoteTreeModel.TreeRow<Note>> rows() {
 		// Search results are never hidden in a closed folder
-		return NoteTreeModel.build(items(visibleNotes()), collapsedFolders, !query.isBlank());
+		return NoteTreeModel.build(items(visibleNotes()), visibleFolders(), collapsedFolders, !query.isBlank());
+	}
+
+	/** The folders to list even without a note in them: those of the chosen tab that match the search. */
+	private Set<String> visibleFolders() {
+		String needle = query.trim().toLowerCase(Locale.ROOT);
+		Set<String> visible = new HashSet<>();
+		for (Note.FolderEntry folder : folders) {
+			boolean global = folder.scope() == NoteScope.GLOBAL;
+			if (scopeFilter == ScopeFilter.GLOBAL && !global || scopeFilter == ScopeFilter.WORLD && global) {
+				continue;
+			}
+			if (folder.relativePath().toLowerCase(Locale.ROOT).contains(needle)) {
+				visible.add(folder.relativePath());
+			}
+		}
+		return visible;
+	}
+
+	private Set<String> allFolderPaths() {
+		Set<String> paths = new HashSet<>();
+		folders.forEach(folder -> paths.add(folder.relativePath()));
+		return paths;
 	}
 
 	/** The listed notes from top to bottom. */
@@ -379,12 +430,12 @@ public class NoteListScreen extends Screen {
 
 	/** Closes the folders of a big workspace the first time it is shown. */
 	private void collapseByDefault() {
-		if (collapsedInitialized || notes.isEmpty()) {
+		if (collapsedInitialized || notes.isEmpty() && folders.isEmpty()) {
 			return;
 		}
 		collapsedInitialized = true;
-		collapsedFolders.addAll(NoteTreeModel.computeDefaultCollapsed(items(notes), folderOf(activeNote),
-				folderOf(NotesMd.pinnedNote)));
+		collapsedFolders.addAll(NoteTreeModel.computeDefaultCollapsed(items(notes), allFolderPaths(),
+				folderOf(activeNote), folderOf(NotesMd.pinnedNote)));
 	}
 
 	/** The folder "+ New" writes into, or "". */
@@ -451,10 +502,216 @@ public class NoteListScreen extends Screen {
 	}
 
 	private void updateNewTooltip() {
+		if (newFolderButton != null) {
+			newFolderButton.setTooltip(Tooltip.create(selectedFolder.isEmpty()
+					? Component.translatableWithFallback("notes_md.newFolder", "New folder")
+					: Component.translatableWithFallback("notes_md.newFolderIn", "New folder in %s", selectedFolder)));
+		}
 		if (newButton != null) {
 			newButton.setTooltip(selectedFolder.isEmpty() ? null : Tooltip.create(
 					Component.translatableWithFallback("notes_md.newInFolder", "New note in %s", selectedFolder)));
 		}
+	}
+
+	// Folders
+
+	/** The scope a folder row stands for: that of the chosen tab, or wherever the folder is. */
+	private NoteScope scopeForFolder(String path) {
+		if (scopeFilter == ScopeFilter.GLOBAL) {
+			return NoteScope.GLOBAL;
+		}
+		if (scopeFilter == ScopeFilter.WORLD) {
+			return NoteScope.currentWorldScope();
+		}
+		NoteScope found = null;
+		for (Note.FolderEntry folder : folders) {
+			if (folder.relativePath().equals(path)) {
+				if (folder.scope() == NoteScope.GLOBAL) {
+					return NoteScope.GLOBAL;
+				}
+				found = folder.scope();
+			}
+		}
+		return found != null ? found : newNoteScope();
+	}
+
+	/** The folder's name without the folders it is in. */
+	private static String leafName(String path) {
+		return path.substring(path.lastIndexOf('/') + 1);
+	}
+
+	/** Actions of a folder, opened with a right click. The rows carry no buttons of their own. */
+	void openFolderMenu(String path, double x, double y) {
+		List<GuiDraw.PopupMenu.Item> menu = List.of(
+				menuItem("notes_md.folderNewNote", "New note", () -> {
+					onFolderSelected(path);
+					newNote();
+				}),
+				menuItem("notes_md.folderNewSubfolder", "New folder", () -> openNewFolder(path)),
+				menuItem("notes_md.rename", "Rename", () -> openRenameFolder(path)),
+				menuItem("notes_md.delete", "Delete", () -> confirmDeleteFolder(path)));
+		folderMenu = new GuiDraw.PopupMenu(font, menu, null, -1, (int) x, (int) y, 90, width, height);
+	}
+
+	private static GuiDraw.PopupMenu.Item menuItem(String key, String fallback, Runnable action) {
+		return new GuiDraw.PopupMenu.Item(Component.translatableWithFallback(key, fallback).getString(), action);
+	}
+
+	private void openNewFolder(String parentFolder) {
+		NoteScope scope = parentFolder.isEmpty() ? newNoteScope() : scopeForFolder(parentFolder);
+		minecraft.gui.setScreen(FolderDialogScreen.create(this, scope, parentFolder, path -> {
+			if (!Note.createFolder(scope, path)) {
+				return false;
+			}
+			NoteTreeModel.ancestorPaths(path).forEach(collapsedFolders::remove);
+			collapsedInitialized = true;
+			selectedFolder = path;
+			cursorFolder = path;
+			// A search would hide the new folder
+			query = "";
+			revealSelection = true;
+			return true;
+		}));
+	}
+
+	private void openRenameFolder(String path) {
+		NoteScope scope = scopeForFolder(path);
+		minecraft.gui.setScreen(FolderDialogScreen.rename(this, scope, path, renamed -> renameFolder(scope, path, renamed)));
+	}
+
+	private boolean renameFolder(NoteScope scope, String path, String renamed) {
+		File oldDirectory = NoteScope.folderInScope(scope, path);
+		Path from = oldDirectory == null ? null : StoragePaths.canonicalize(oldDirectory.toPath());
+		if (!Note.renameFolder(scope, path, renamed)) {
+			return false;
+		}
+		File newDirectory = NoteScope.folderInScope(scope, renamed);
+		Path open = activeNote == null ? null : activeNote.getDiskPath();
+		if (from != null && newDirectory != null && open != null && open.startsWith(from) && !Files.exists(open)) {
+			activeNote = Note.fromPath(newDirectory.toPath().resolve(from.relativize(open)));
+		}
+		List<String> closed = collapsedFolders.stream().filter(folder -> isInside(folder, path)).toList();
+		for (String folder : closed) {
+			collapsedFolders.remove(folder);
+			collapsedFolders.add(renamed + folder.substring(path.length()));
+		}
+		if (!selectedFolder.isEmpty() && isInside(selectedFolder, path)) {
+			selectedFolder = renamed + selectedFolder.substring(path.length());
+		}
+		if (!cursorFolder.isEmpty() && isInside(cursorFolder, path)) {
+			cursorFolder = renamed + cursorFolder.substring(path.length());
+		}
+		// Notes to go back to may have moved with the folder
+		backStack.clear();
+		scrollStack.clear();
+		return true;
+	}
+
+	private void confirmDeleteFolder(String path) {
+		NoteScope scope = scopeForFolder(path);
+		File directory = NoteScope.folderInScope(scope, path);
+		long noteFiles = 0;
+		long otherFiles = 0;
+		if (directory != null && directory.isDirectory()) {
+			try (Stream<Path> files = Files.walk(directory.toPath())) {
+				for (Path file : files.filter(Files::isRegularFile).toList()) {
+					if (StoragePaths.isNoteFileName(file.getFileName().toString())) {
+						noteFiles++;
+					} else {
+						otherFiles++;
+					}
+				}
+			} catch (IOException e) {
+				NotesMd.LOGGER.warn("Failed to look into folder {}", directory, e);
+				NotesToast.readFailed(path);
+				return;
+			}
+		}
+		boolean trashed = notes.stream().anyMatch(note -> note.getScope() == scope && isInside(folderOf(note), path)
+				&& note.isDeletedToTrash());
+		MutableComponent question;
+		if (noteFiles == 0 && otherFiles == 0) {
+			question = Component.translatableWithFallback("notes_md.confirmDeleteFolderEmpty", "Delete empty folder \"%s\"?", path);
+		} else if (trashed) {
+			question = Component.translatableWithFallback("notes_md.confirmTrashFolder",
+					"Move %s note(s) in \"%s\" to the vault's trash and remove the folder?", noteFiles, path);
+		} else {
+			question = Component.translatableWithFallback("notes_md.confirmDeleteFolder", "Delete folder \"%s\" and %s note(s)?",
+					path, noteFiles);
+		}
+		// Images and other attachments go with the folder, which the count of notes does not show
+		if (otherFiles > 0) {
+			question.append(" ").append(Component.translatableWithFallback("notes_md.confirmDeleteFolderOthers",
+					"It also holds %s other file(s).", otherFiles));
+		}
+		minecraft.gui.setScreen(new ConfirmDialogScreen(this, Component.literal(leafName(path)), question, () -> {
+			if (!Note.deleteFolder(scope, path)) {
+				NotesToast.saveFailed(path);
+				return;
+			}
+			if (!selectedFolder.isEmpty() && isInside(selectedFolder, path)) {
+				selectedFolder = "";
+				cursorFolder = "";
+			}
+			backStack.clear();
+			scrollStack.clear();
+		}));
+	}
+
+	// Dragging a note onto a folder
+
+	void startDrag(Note note, double x, double y) {
+		if (note.getDiskPath() == null) {
+			return;
+		}
+		dragNote = note;
+		dragStartX = x;
+		dragStartY = y;
+		dragging = false;
+	}
+
+	private void endDrag() {
+		dragNote = null;
+		dragging = false;
+		dropTarget = null;
+	}
+
+	/** The folder under the dragged note, "" for the top of the tree, or null if it cannot drop here. */
+	String dropTarget() {
+		return dropTarget;
+	}
+
+	private String dropTargetAt(double x, double y) {
+		if (!dragging || dragNote == null) {
+			return null;
+		}
+		String from = folderOf(dragNote);
+		String hovered = list.folderAt(x, y);
+		if (hovered != null) {
+			return hovered.equals(from) ? null : hovered;
+		}
+		// The top of the sidebar takes a note out of its folder
+		boolean onHeader = x >= MARGIN && x < MARGIN + sidebarWidth && y >= PANE_Y && y < LIST_Y;
+		return onHeader && !from.isEmpty() ? "" : null;
+	}
+
+	private void moveNote(Note note, String folder) {
+		boolean open = note.equals(activeNote);
+		boolean pinned = note.isPinned();
+		if (!note.moveToFolder(folder)) {
+			NotesToast.saveFailed(note.getTitle());
+			return;
+		}
+		if (open) {
+			activeNote = pinned ? NotesMd.pinnedNote : note;
+			selectedFolder = "";
+			cursorFolder = "";
+			updateNewTooltip();
+		}
+		NoteTreeModel.ancestorPaths(folder).forEach(collapsedFolders::remove);
+		backStack.clear();
+		scrollStack.clear();
+		refreshFromWatcher();
 	}
 
 	// The list's events
@@ -697,6 +954,20 @@ public class NoteListScreen extends Screen {
 
 	@Override
 	public boolean keyPressed(KeyEvent event) {
+		boolean escape = event.key() == InputConstants.KEY_ESCAPE;
+		if (folderMenu != null) {
+			folderMenu = null;
+			if (escape) {
+				return true;
+			}
+		}
+		if (dragNote != null && escape) {
+			boolean wasDragging = dragging;
+			endDrag();
+			if (wasDragging) {
+				return true;
+			}
+		}
 		if (getFocused() != searchBox && !event.hasControlDownWithQuirk() && !event.hasAltDown()) {
 			int key = event.shortcutKey();
 			if (key == '/') {
@@ -717,11 +988,56 @@ public class NoteListScreen extends Screen {
 
 	@Override
 	public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+		if (folderMenu != null) {
+			GuiDraw.PopupMenu menu = folderMenu;
+			folderMenu = null;
+			if (menu.contains(event.x(), event.y())) {
+				if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
+					menu.click(event.x(), event.y());
+				}
+				return true;
+			}
+		}
 		// A click anywhere else leaves the search box, so that the shortcut keys work again
 		if (getFocused() == searchBox && !searchBox.isMouseOver(event.x(), event.y())) {
 			setFocused(null);
 		}
 		return super.mouseClicked(event, doubleClick);
+	}
+
+	@Override
+	public boolean mouseDragged(MouseButtonEvent event, double dx, double dy) {
+		if (dragNote != null && event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
+			if (!dragging && Math.hypot(event.x() - dragStartX, event.y() - dragStartY) >= DRAG_DISTANCE) {
+				dragging = true;
+			}
+			return true;
+		}
+		return super.mouseDragged(event, dx, dy);
+	}
+
+	@Override
+	public boolean mouseReleased(MouseButtonEvent event) {
+		boolean handled = super.mouseReleased(event);
+		if (dragNote == null || event.button() != InputConstants.MOUSE_BUTTON_LEFT) {
+			return handled;
+		}
+		Note note = dragNote;
+		String target = dropTargetAt(event.x(), event.y());
+		endDrag();
+		if (target != null) {
+			moveNote(note, target);
+		}
+		return true;
+	}
+
+	@Override
+	public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+		if (folderMenu != null) {
+			// The row it belongs to would scroll away
+			folderMenu = null;
+		}
+		return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
 	}
 
 	@Override
@@ -740,6 +1056,8 @@ public class NoteListScreen extends Screen {
 	@Override
 	public void removed() {
 		super.removed();
+		folderMenu = null;
+		endDrag();
 		if (markdownView != null) {
 			readerScroll = markdownView.scrollAmount();
 		}
@@ -774,8 +1092,11 @@ public class NoteListScreen extends Screen {
 		if (activeNote != null) {
 			extractHeader(gui);
 		}
+		dropTarget = dropTargetAt(mouseX, mouseY);
+		// Nothing under an open menu lights up
+		boolean onMenu = folderMenu != null && folderMenu.contains(mouseX, mouseY);
 		// Drawn before the widgets so that the Reload button ends up on top of the banner
-		super.extractRenderState(gui, mouseX, mouseY, partialTicks);
+		super.extractRenderState(gui, onMenu ? -1 : mouseX, onMenu ? -1 : mouseY, partialTicks);
 
 		if (list.children().isEmpty()) {
 			extractWrapped(gui, Component.translatable("notes_md.emptyList"), MARGIN, LIST_Y + 8, sidebarWidth);
@@ -787,6 +1108,34 @@ public class NoteListScreen extends Screen {
 			// The strip of open world below the panes
 			gui.centeredText(font, Component.translatable("notes_md.vaultMissing"), width / 2, height - 10, GuiDraw.TEXT_ERROR);
 		}
+		if (dragging && dragNote != null) {
+			extractDrag(gui, mouseX, mouseY);
+		}
+		if (folderMenu != null) {
+			folderMenu.extract(gui, font, mouseX, mouseY);
+		}
+	}
+
+	/** The title following the mouse, and the way out of a folder while the mouse is over it. */
+	private void extractDrag(GuiGraphicsExtractor gui, int mouseX, int mouseY) {
+		gui.nextStratum();
+		if (dropTarget != null && dropTarget.isEmpty()) {
+			Component label = Component.translatableWithFallback("notes_md.moveToRoot", "Move to root");
+			int x = MARGIN + 4;
+			int y = PANE_Y + 29;
+			int stripWidth = sidebarWidth - 8;
+			// Solid, so that the tabs underneath do not show through
+			GuiDraw.fillPanel(gui, x, y, stripWidth, 16, 0xF0142434, GuiDraw.BORDER_FOCUS);
+			int textX = x + (stripWidth - font.width(label) - 12) / 2;
+			GuiDraw.drawFolderIcon(gui, textX, y + 4, GuiDraw.BORDER_FOCUS);
+			gui.text(font, label, textX + 12, y + 4, GuiDraw.TEXT_PRIMARY, true);
+		}
+		String title = GuiDraw.ellipsize(font, dragNote.getTitle(), DRAG_PILL_WIDTH - 12);
+		int pillWidth = font.width(title) + 12;
+		int x = Math.min(mouseX + 10, width - pillWidth - 2);
+		int y = Math.max(2, mouseY - 8);
+		GuiDraw.fillPanel(gui, x, y, pillWidth, 16, GuiDraw.PANEL_BG_DARK, GuiDraw.BORDER_FOCUS);
+		gui.text(font, title, x + 6, y + 4, GuiDraw.TEXT_PRIMARY, true);
 	}
 
 	/** "Notes" and where they are kept, floating at the top left. */
@@ -830,6 +1179,27 @@ public class NoteListScreen extends Screen {
 			gui.centeredText(font, line, x + areaWidth / 2, y, GuiDraw.TEXT_SECONDARY);
 			y += font.lineHeight + 2;
 		}
+	}
+
+	/** An icon beside the search box. Its label is only for the narrator. */
+	private static final class NewFolderButton extends FlatButton {
+
+		NewFolderButton(int x, int y, Runnable action) {
+			super(x, y, NEW_FOLDER_SIZE, NEW_FOLDER_SIZE,
+					Component.translatableWithFallback("notes_md.newFolder", "New folder"), button -> action.run());
+		}
+
+		@Override
+		public void extractContents(GuiGraphicsExtractor gui, int mouseX, int mouseY, float partialTicks) {
+			GuiDraw.fillPanel(gui, getX(), getY(), getWidth(), getHeight(),
+					isHovered ? GuiDraw.PANEL_BG_HOVER : GuiDraw.PANEL_BG_READER,
+					isHovered ? GuiDraw.BORDER_HOVER : GuiDraw.BORDER_SUBTLE);
+			GuiDraw.drawFolderPlus(gui, getX() + 4, getY() + 5, isHovered ? GuiDraw.TEXT_PRIMARY : GuiDraw.TEXT_SECONDARY);
+			if (isFocused() && Minecraft.getInstance().getLastInputType().isKeyboard()) {
+				GuiDraw.drawBorder(gui, getX(), getY(), getWidth(), getHeight(), GuiDraw.BORDER_FOCUS);
+			}
+		}
+
 	}
 
 	/** A text tab of the scope filter, underlined while chosen. */

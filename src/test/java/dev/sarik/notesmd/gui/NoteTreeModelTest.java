@@ -136,6 +136,57 @@ class NoteTreeModelTest {
 	}
 
 	@Test
+	void emptyExtraFolderAppearsWithCountZero() {
+		assertEquals(List.of("v Farms (0)", "Todo"), draw(NoteTreeModel.build(
+				List.of(note("", "Todo", 5)), Set.of("Farms"), Set.of(), false)));
+	}
+
+	@Test
+	void nestedEmptyExtraFoldersCreateIntermediateParents() {
+		assertEquals(List.of("v A (0)", "  v B (0)", "    v C (0)"), draw(NoteTreeModel.build(
+				List.<NoteTreeModel.Item<String>>of(), Set.of("A/B/C"), Set.of(), false)));
+	}
+
+	@Test
+	void emptyAndPopulatedExtraFoldersMergeCleanly() {
+		assertEquals(List.of(
+				"v Bases (1)",
+				"  Home",
+				"v Farms (3)",
+				"  v Empty (0)",
+				"  v Gold (1)",
+				"    Portal",
+				"  v Iron (1)",
+				"    Golems",
+				"  Overview",
+				"Todo"), draw(NoteTreeModel.build(FARMS, Set.of("Farms/Iron", "Farms/Empty", "Bases"), Set.of(), false)));
+		// Null extraFolders behaves like the 3-arg build; blank/slashed extras are normalized.
+		assertEquals(draw(NoteTreeModel.build(FARMS, Set.of(), false)),
+				draw(NoteTreeModel.build(FARMS, null, Set.of(), false)));
+		assertEquals(List.of("v A (0)", "  v B (0)"), draw(NoteTreeModel.build(
+				List.<NoteTreeModel.Item<String>>of(), Set.of("  /A//B/ ", ""), Set.of(), false)));
+		// A collapsed empty folder still shows (with count 0) but no children.
+		assertEquals(List.of("> Farms (0)", "Todo"), draw(NoteTreeModel.build(
+				List.of(note("", "Todo", 5)), Set.of("Farms/Sub"), Set.of("Farms"), false)));
+	}
+
+	@Test
+	void computeDefaultCollapsedRespectsExtraFolders() {
+		List<NoteTreeModel.Item<String>> items = List.of(note("Farms/Iron", "a", 1));
+		// One item folder + three empty folders = four folders: the workspace starts closed.
+		assertEquals(Set.of("Bases", "Journal", "Redstone"), NoteTreeModel.computeDefaultCollapsed(
+				items, Set.of("Bases", "Journal", "Redstone/Doors"), "Farms/Iron", null));
+		assertEquals(Set.of("Farms", "Bases", "Journal", "Redstone"), NoteTreeModel.computeDefaultCollapsed(
+				items, Set.of("Bases", "Journal", "Redstone/Doors"), null, null));
+		// Empty folders alone (no notes at all) also collapse cleanly.
+		assertEquals(Set.of("A", "B", "C", "D"), NoteTreeModel.computeDefaultCollapsed(
+				List.of(), Set.of("A", "B", "C", "D"), null, null));
+		// A small workspace with a few empty folders still starts open.
+		assertEquals(Set.of(), NoteTreeModel.computeDefaultCollapsed(
+				items, Set.of("Bases"), null, null));
+	}
+
+	@Test
 	void normalizeFolderCleansSlashesAndSpaces() {
 		assertEquals("", NoteTreeModel.normalizeFolder(null));
 		assertEquals("", NoteTreeModel.normalizeFolder("   "));

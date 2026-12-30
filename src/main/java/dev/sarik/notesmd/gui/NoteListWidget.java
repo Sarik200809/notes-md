@@ -56,11 +56,12 @@ public class NoteListWidget extends ObjectSelectionList<NoteListRow> {
 				}
 			}
 		}
-		setSelected(folderRow != null ? folderRow : noteRow);
+		NoteListRow cursor = folderRow != null ? folderRow : noteRow;
+		setSelected(cursor);
 		restoreFocus();
 		setScrollAmount(Math.min(scroll, maxScrollAmount()));
-		if (reveal && noteRow != null) {
-			scrollToEntry(noteRow);
+		if (reveal && cursor != null) {
+			scrollToEntry(cursor);
 		}
 		populating = false;
 	}
@@ -78,6 +79,15 @@ public class NoteListWidget extends ObjectSelectionList<NoteListRow> {
 		setSelected(match);
 		restoreFocus();
 		populating = false;
+	}
+
+	/** The path of the folder whose row is at this point, or null. */
+	String folderAt(double x, double y) {
+		if (!isMouseOver(x, y)) {
+			return null;
+		}
+		NoteListRow row = getEntryAtPosition(x, y);
+		return row == null ? null : row.folderPath();
 	}
 
 	/** Rows are rebuilt under the keyboard focus, which must not stay on one that is gone. */

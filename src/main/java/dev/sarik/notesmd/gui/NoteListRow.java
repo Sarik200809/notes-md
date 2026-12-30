@@ -9,6 +9,8 @@ import dev.sarik.notesmd.config.NotesConfig;
 import dev.sarik.notesmd.note.Note;
 import dev.sarik.notesmd.note.NoteScope;
 
+import com.mojang.blaze3d.platform.InputConstants;
+
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -153,6 +155,9 @@ public abstract class NoteListRow extends ObjectSelectionList.Entry<NoteListRow>
 		@Override
 		public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
 			list.setSelected(this);
+			if (event.button() == InputConstants.MOUSE_BUTTON_LEFT && event.x() < getX() + getWidth()) {
+				screen.startDrag(note, event.x(), event.y());
+			}
 			if (doubleClick) {
 				open();
 			}
@@ -184,6 +189,7 @@ public abstract class NoteListRow extends ObjectSelectionList.Entry<NoteListRow>
 	private static final class FolderEntry extends NoteListRow {
 
 		private static final int CHEVRON_WIDTH = 9;
+		private static final int DROP_FILL = 0x287CC8FF;
 
 		private final NoteTreeModel.FolderRow<Note> folder;
 
@@ -208,6 +214,10 @@ public abstract class NoteListRow extends ObjectSelectionList.Entry<NoteListRow>
 			// Where "+ New" will put a note
 			boolean active = folder.folderPath().equals(screen.selectedFolder());
 			extractHighlight(gui, active, hovering, GuiDraw.BORDER_FOCUS);
+			if (folder.folderPath().equals(screen.dropTarget())) {
+				gui.fill(getX(), getY(), getX() + getWidth(), getY() + getHeight(), DROP_FILL);
+				gui.outline(getX(), getY(), getWidth(), getHeight(), GuiDraw.BORDER_FOCUS);
+			}
 
 			int x = extractIndent(gui);
 			int right = getX() + getWidth() - INSET + 1;
@@ -224,7 +234,11 @@ public abstract class NoteListRow extends ObjectSelectionList.Entry<NoteListRow>
 
 		@Override
 		public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
-			screen.toggleFolder(folder.folderPath());
+			if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
+				screen.toggleFolder(folder.folderPath());
+			} else if (event.button() == InputConstants.MOUSE_BUTTON_RIGHT) {
+				screen.openFolderMenu(folder.folderPath(), event.x(), event.y());
+			}
 			return true;
 		}
 

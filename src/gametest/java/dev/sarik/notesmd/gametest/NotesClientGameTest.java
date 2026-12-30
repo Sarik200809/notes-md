@@ -17,6 +17,7 @@ import net.minecraft.client.gui.screens.Screen;
 
 import dev.sarik.notesmd.NotesMd;
 import dev.sarik.notesmd.config.NotesConfig;
+import dev.sarik.notesmd.gui.FolderDialogScreen;
 import dev.sarik.notesmd.gui.MarkdownEditor;
 import dev.sarik.notesmd.gui.NoteEditScreen;
 import dev.sarik.notesmd.gui.NoteListScreen;
@@ -74,6 +75,7 @@ public class NotesClientGameTest implements FabricClientGameTest {
 			t.run("cancel-asks-before-discarding", this::cancelAsksBeforeDiscarding);
 			t.run("escape-without-edits-just-closes", this::escapeWithoutEditsJustCloses);
 			t.run("resize-keeps-inserted-text", this::resizeKeepsInsertedText);
+			t.run("create-folder-in-workspace", this::createFolderInWorkspace);
 		}
 
 		t.finish();
@@ -291,6 +293,27 @@ public class NotesClientGameTest implements FabricClientGameTest {
 		t.open(() -> new NotesConfigScreen(null));
 		t.press(InputConstants.KEY_ESCAPE);
 		check(t.screen() == null, "Esc should close an unchanged page, got " + t.screen());
+	}
+
+	private void createFolderInWorkspace() throws IOException {
+		t.open(() -> new NoteListScreen(null));
+		t.checkButtonLayout();
+		t.click("New folder");
+		check(t.screen() instanceof FolderDialogScreen, "the folder dialog should open, got " + t.screen());
+		t.type("Farms");
+		t.screenshot("new-folder-dialog");
+		t.click("Create");
+		check(t.screen() instanceof NoteListScreen, "Create should return to the note list, got " + t.screen());
+		check(Files.isDirectory(t.vault.resolve("Farms")), "the folder should be on disk");
+		t.screenshot("empty-folder-in-list");
+		clickNew();
+		t.clickTitleField();
+		t.type(" in farm");
+		focusEditor();
+		t.type("wheat");
+		t.screenshot("editor-in-folder");
+		t.click("Save");
+		checkEquals(List.of("Farms/New Note in farm.md"), t.vaultFiles(), "files");
 	}
 
 	// Obsidian

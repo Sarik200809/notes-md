@@ -371,6 +371,13 @@ public final class NotesMd implements ClientModInitializer {
 				needListRefresh = true;
 				anyNoteChanged = true;
 				handleDirectoryDeletion(p, removedNotes, client);
+			} else if (p != null && !hasHiddenPathComponent(p, globalRoot, scopeRoot, attachmentsRoot)) {
+				// An empty folder was created/deleted on disk: no indexed notes under it, but the
+				// folder tree shown by NoteListScreen must still refresh live.
+				if (change.kind() == NotesWatcher.EventKind.DELETE
+						|| (change.kind() == NotesWatcher.EventKind.CREATE && Files.isDirectory(p))) {
+					needListRefresh = true;
+				}
 			}
 		}
 
@@ -456,6 +463,31 @@ public final class NotesMd implements ClientModInitializer {
 		if ((needListRefresh || anyImageChanged) && client.gui.screen() instanceof NoteListScreen listScreen) {
 			listScreen.refreshFromWatcher();
 		}
+	}
+
+	/** True if any component of {@code p} relative to a known root (or of {@code p} itself) is a hidden/dot name. */
+	private static boolean hasHiddenPathComponent(Path p, Path... roots) {
+		if (p == null) {
+			return true;
+		}
+		if (roots != null) {
+			for (Path root : roots) {
+				if (root != null && p.startsWith(root) && !p.equals(root)) {
+					for (Path part : root.relativize(p)) {
+						if (part.toString().startsWith(".")) {
+							return true;
+						}
+					}
+					return false;
+				}
+			}
+		}
+		for (Path part : p) {
+			if (part.toString().startsWith(".")) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static void handleDirectoryDeletion(Path deletedDir, List<Path> removedNotes, Minecraft client) {

@@ -2,6 +2,8 @@ package dev.sarik.notesmd.gui;
 
 import java.io.File;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 
 import dev.sarik.notesmd.NotesMd;
 import dev.sarik.notesmd.markdown.MdImages;
@@ -11,10 +13,13 @@ import dev.sarik.notesmd.note.NoteScope;
 import dev.sarik.notesmd.util.NotesToast;
 import dev.sarik.notesmd.util.WorldTextUtils;
 
+import com.mojang.blaze3d.platform.InputConstants;
+
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
+import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 
@@ -30,10 +35,9 @@ public class NoteEditScreen extends Screen {
 	private static final int TOOL_HEIGHT = 18;
 	private static final int BODY_Y = 58;
 	private static final int BANNER_HEIGHT = 24;
-	private static final int FOLDER_MIN_WIDTH = 100;
-	private static final int PATH_MIN_WIDTH = 100;
-	// Folder paths in a deep vault are longer than titles
-	private static final int MAX_FOLDER_LENGTH = 1024;
+	private static final int PATH_MIN_WIDTH = 110;
+	private static final int FOLDER_NAME_WIDTH = 115;
+	private static final int DISK_CHECK_TICKS = 20;
 
 	private final Screen parent;
 	private final Note note;
@@ -43,7 +47,7 @@ public class NoteEditScreen extends Screen {
 	private String draftBody;
 	private NoteScope draftScope;
 	private String draftFolder;
-	// Where the note goes in draftScope unless the player types another folder
+	// Where the note goes in draftScope unless the player chooses another folder
 	private String scopeFolder;
 	private boolean folderChosen;
 	private boolean folderInvalid;
@@ -61,7 +65,10 @@ public class NoteEditScreen extends Screen {
 	private boolean sourceMode;
 
 	private NoteTitleBox titleBox;
-	private NoteTitleBox folderBox;
+	private FlatButton folderButton;
+	// The open list of folders, or null
+	private GuiDraw.PopupMenu folderMenu;
+	private int ticks;
 	// Kept across rebuilds, so that the cursor and undo history survive a dialog or a followed link
 	private MarkdownEditor editor;
 	private FlatButton scopeButton;
@@ -76,6 +83,7 @@ public class NoteEditScreen extends Screen {
 	private String saveAsText = "";
 	private int pathY;
 	private int pathX;
+	private int pathRoom;
 	private int bannerY;
 
 	/**
@@ -172,18 +180,14 @@ public class NoteEditScreen extends Screen {
 		keepMineButton = addButton(Component.translatable("notes_md.keepMine"), this::keepMine);
 
 		// After the buttons, so that the title and the text stay the first two children
-		folderBox = addRenderableWidget(new NoteTitleBox(font, MARGIN, TOP_Y, FOLDER_MIN_WIDTH, TOOL_HEIGHT,
-				Component.translatableWithFallback("notes_md.folder", "Folder")));
-		folderBox.setMaxLength(MAX_FOLDER_LENGTH);
-		folderBox.setValue(draftFolder);
-		if (!folderChosen) {
-			// The box may adjust what it is given, which is not an edit
-			draftFolder = NoteTreeModel.normalizeFolder(folderBox.getValue());
-			scopeFolder = draftFolder;
-		}
+		folderButton = addRenderableWidget(new FlatButton(0, 0, TOOL_HEIGHT, TOOL_HEIGHT, Component.empty(),
+				button -> openFolderMenu()));
+		folderButton.setTakesFocus(false);
+		folderMenu = null;
 
 		updateScopeButton();
 		updateSourceButton();
+		updateFolderButton();
 		layoutWidgets();
 
 		titleBox.setValue(draftTitle);
@@ -197,17 +201,16 @@ public class NoteEditScreen extends Screen {
 			baseScope = draftScope;
 			baseFolder = draftFolder;
 		}
-		folderBox.setResponder(text -> {
-			draftFolder = NoteTreeModel.normalizeFolder(text);
-			folderChosen = !draftFolder.equals(scopeFolder);
-			updateSaveAs();
-		});
 		titleBox.setResponder(text -> {
 			draftTitle = text;
 			updateSaveAs();
 		});
 		updateSaveAs();
 		updateInsertButtons();
+		// The file may have changed while another screen was on top
+		if (!keptMine) {
+			markExternalConflict();
+		}
 	}
 
 	@Override
@@ -234,7 +237,7 @@ public class NoteEditScreen extends Screen {
 	}
 
 	private void layoutWidgets() {
-		if (folderBox == null) {
+		if (folderButton == null) {
 			return;
 		}
 
@@ -270,20 +273,15 @@ public class NoteEditScreen extends Screen {
 			}
 			x += 6;
 		}
-		// The folder and where the note is saved, beside the toolbar if there is room for them
-		Component hint = Component.translatableWithFallback("notes_md.folder.hint", "Folder (e.g. Farms/Iron)")
-				.withColor(GuiDraw.TEXT_MUTED & 0xFFFFFF);
-		int folderWidth = Math.max(FOLDER_MIN_WIDTH, font.width(hint) + 10);
-		if (width - MARGIN - x < folderWidth + 4 + PATH_MIN_WIDTH) {
+		// The folder follows on the same row, and where the note is saved fills what is left
+		if (x + folderButton.getWidth() > width - MARGIN) {
 			x = MARGIN;
 			toolY += TOOL_HEIGHT + 2;
-			folderWidth = Math.min(folderWidth, (width - MARGIN * 2 - 4) / 2);
 		}
-		folderBox.setRectangle(folderWidth, TOOL_HEIGHT, x, toolY);
-		folderBox.setHint(font.width(hint) <= folderWidth - 8 ? hint
-				: Component.translatableWithFallback("notes_md.folder", "Folder").withColor(GuiDraw.TEXT_MUTED & 0xFFFFFF));
-		pathX = x + folderWidth + 4;
+		folderButton.setPosition(x, toolY);
+		pathX = x + folderButton.getWidth() + 6;
 		pathY = toolY;
+		pathRoom = width - MARGIN - pathX;
 
 		bannerY = toolY + TOOL_HEIGHT + 5;
 		reloadButton.visible = conflict;
@@ -305,6 +303,10 @@ public class NoteEditScreen extends Screen {
 	@Override
 	public void tick() {
 		updateInsertButtons();
+		// Also works with live updates off
+		if (++ticks % DISK_CHECK_TICKS == 0 && !keptMine && !conflict) {
+			markExternalConflict();
+		}
 	}
 
 	private void updateInsertButtons() {
@@ -342,12 +344,10 @@ public class NoteEditScreen extends Screen {
 		}
 		scopeFolder = defaultFolder();
 		if (!folderChosen) {
-			folderBox.setValue(scopeFolder);
-			scopeFolder = NoteTreeModel.normalizeFolder(folderBox.getValue());
 			draftFolder = scopeFolder;
-			folderChosen = false;
 		}
 		updateScopeButton();
+		updateFolderButton();
 		updateSaveAs();
 		layoutWidgets();
 	}
@@ -364,6 +364,58 @@ public class NoteEditScreen extends Screen {
 		scopeButton.setWidth(font.width(label) + 14);
 		scopeButton.setTooltip(Tooltip.create(Component.translatable(tooltipKey)));
 		scopeButton.active = !global || NoteScope.hasValidWorldScope();
+	}
+
+	/** Names the chosen folder, shortened to its last part when the whole path is too long. */
+	private void updateFolderButton() {
+		String name = draftFolder;
+		if (name.isEmpty()) {
+			name = Component.translatableWithFallback("notes_md.folder.root", "Root").getString();
+		} else if (font.width(name) > FOLDER_NAME_WIDTH) {
+			name = GuiDraw.ellipsize(font, name.substring(name.lastIndexOf('/') + 1), FOLDER_NAME_WIDTH);
+		}
+		Component label = Component.translatableWithFallback("notes_md.folder", "Folder").append(": " + name);
+		folderButton.setMessage(label);
+		folderButton.setWidth(font.width(label) + 14);
+	}
+
+	private void openFolderMenu() {
+		List<String> paths = new ArrayList<>(Note.listFoldersInScope(draftScope));
+		// Such as the folder of a missing link, which saving creates
+		if (!draftFolder.isEmpty() && !paths.contains(draftFolder)) {
+			paths.add(draftFolder);
+			paths.sort(String.CASE_INSENSITIVE_ORDER);
+		}
+		paths.add(0, "");
+		List<GuiDraw.PopupMenu.Item> menu = new ArrayList<>();
+		for (String path : paths) {
+			String label = path.isEmpty() ? Component.translatableWithFallback("notes_md.folder.root", "Root").getString() : path;
+			menu.add(new GuiDraw.PopupMenu.Item(label, () -> chooseFolder(path)));
+		}
+		GuiDraw.PopupMenu.Item create = new GuiDraw.PopupMenu.Item(
+				"+ " + Component.translatableWithFallback("notes_md.newFolder", "New folder").getString(), this::createFolder);
+		folderMenu = new GuiDraw.PopupMenu(font, menu, create, paths.indexOf(draftFolder), folderButton.getX(),
+				folderButton.getY() + folderButton.getHeight() + 2, folderButton.getWidth(), width, height);
+	}
+
+	private void chooseFolder(String path) {
+		draftFolder = path;
+		folderChosen = !draftFolder.equals(scopeFolder);
+		updateFolderButton();
+		updateSaveAs();
+		layoutWidgets();
+	}
+
+	private void createFolder() {
+		NoteScope scope = draftScope;
+		minecraft.gui.setScreen(FolderDialogScreen.create(this, scope, "", path -> {
+			if (!Note.createFolder(scope, path)) {
+				return false;
+			}
+			draftFolder = path;
+			folderChosen = true;
+			return true;
+		}));
 	}
 
 	private void toggleSource() {
@@ -446,6 +498,7 @@ public class NoteEditScreen extends Screen {
 		saveAsText = folderInvalid
 				? Component.translatableWithFallback("notes_md.folder.invalid", "Invalid folder path").getString()
 				: Component.translatableWithFallback("notes_md.savesTo", "Saves to %s", path).getString();
+		folderButton.setTooltip(Tooltip.create(Component.literal(saveAsText)));
 	}
 
 	private String unmovedPath() {
@@ -510,11 +563,49 @@ public class NoteEditScreen extends Screen {
 
 	@Override
 	public boolean keyPressed(KeyEvent event) {
+		if (folderMenu != null) {
+			folderMenu = null;
+			// Only the list closes, not the editor
+			if (event.key() == InputConstants.KEY_ESCAPE) {
+				return true;
+			}
+		}
 		if (event.hasControlDownWithQuirk() && !event.hasShiftDown() && !event.hasAltDown() && event.shortcutKey() == 's') {
 			save();
 			return true;
 		}
 		return super.keyPressed(event);
+	}
+
+	@Override
+	public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+		if (folderMenu != null) {
+			GuiDraw.PopupMenu menu = folderMenu;
+			folderMenu = null;
+			if (menu.contains(event.x(), event.y())) {
+				if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
+					menu.click(event.x(), event.y());
+				}
+				return true;
+			}
+			// Its own button closes it rather than opening it again
+			if (folderButton.isMouseOver(event.x(), event.y())) {
+				return true;
+			}
+		}
+		return super.mouseClicked(event, doubleClick);
+	}
+
+	@Override
+	public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+		if (folderMenu != null) {
+			if (folderMenu.contains(mouseX, mouseY)) {
+				folderMenu.scroll(scrollY);
+				return true;
+			}
+			folderMenu = null;
+		}
+		return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
 	}
 
 	@Override
@@ -547,7 +638,7 @@ public class NoteEditScreen extends Screen {
 
 	@Override
 	public void extractRenderState(GuiGraphicsExtractor gui, int mouseX, int mouseY, float partialTicks) {
-		String path = GuiDraw.ellipsize(font, saveAsText, width - MARGIN - pathX - 14);
+		String path = pathRoom >= PATH_MIN_WIDTH ? GuiDraw.ellipsize(font, saveAsText, pathRoom - 14) : "";
 		if (!path.isEmpty()) {
 			int pathWidth = font.width(path) + 14;
 			int x = width - MARGIN - pathWidth;
@@ -560,7 +651,11 @@ public class NoteEditScreen extends Screen {
 			GuiDraw.drawEllipsizedText(gui, font, Component.translatable("notes_md.changedOnDisk").getString(), MARGIN + 6,
 					bannerY + 8, reloadButton.getX() - MARGIN - 10, GuiDraw.BANNER_WARN_TEXT, true);
 		}
-		super.extractRenderState(gui, mouseX, mouseY, partialTicks);
+		boolean onMenu = folderMenu != null && folderMenu.contains(mouseX, mouseY);
+		super.extractRenderState(gui, onMenu ? -1 : mouseX, onMenu ? -1 : mouseY, partialTicks);
+		if (folderMenu != null) {
+			folderMenu.extract(gui, font, mouseX, mouseY);
+		}
 	}
 
 }
