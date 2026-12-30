@@ -71,6 +71,7 @@ public class NoteViewScreen extends Screen {
 	protected void init() {
 		backButton = addButton("notes_md.back", this::goBack);
 		pinButton = addButton("notes_md.pin", this::togglePin);
+		pinButton.setStyle(FlatButton.Style.ACCENT);
 		editButton = addButton("notes_md.edit", this::edit);
 		obsidianButton = addButton("notes_md.scope.obsidian", () -> note.openInObsidian());
 		obsidianButton.setTooltip(Tooltip.create(Component.translatable("notes_md.openInObsidian")));
@@ -103,8 +104,10 @@ public class NoteViewScreen extends Screen {
 	private void layoutWidgets() {
 		backButton.visible = !backStack.isEmpty();
 		obsidianButton.visible = inVault;
-		Component pinLabel = Component.translatable(note.isPinned() ? "notes_md.unpin" : "notes_md.pin");
+		boolean pinned = note.isPinned();
+		Component pinLabel = Component.translatable(pinned ? "notes_md.unpin" : "notes_md.pin");
 		pinButton.setMessage(pinLabel);
+		pinButton.setHighlighted(pinned);
 		pinButton.setWidth(font.width(pinLabel) + 12);
 
 		List<FlatButton> buttons = new ArrayList<>();

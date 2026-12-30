@@ -19,7 +19,9 @@ public class FlatButton extends Button {
 		/** Turns coral on hover, for actions that lose something. */
 		DANGER,
 		/** A toggle that is switched on: brighter border and a white underline. */
-		ACTIVE
+		ACTIVE,
+		/** Warm gold highlight, for key actions like pinning a note to the HUD. */
+		ACCENT
 	}
 
 	private Style style = Style.DEFAULT;
@@ -69,6 +71,16 @@ public class FlatButton extends Button {
 			bgColor = ghost ? 0 : GuiDraw.PANEL_BG_DISABLED;
 			borderColor = ghost ? 0 : GuiDraw.BORDER_DISABLED;
 			textColor = GuiDraw.TEXT_DISABLED;
+		} else if (style == Style.ACCENT) {
+			if (highlighted) {
+				bgColor = isHovered ? 0xC44A3710 : 0xA63B2C0D;
+				borderColor = GuiDraw.TEXT_ACCENT;
+				textColor = 0xFFFFF3C4;
+			} else {
+				bgColor = isHovered ? 0xB03D2E0E : 0x8C2A200A;
+				borderColor = isHovered ? GuiDraw.TEXT_ACCENT : 0xCCF2CC60;
+				textColor = isHovered ? 0xFFFFF3C4 : GuiDraw.TEXT_ACCENT;
+			}
 		} else if (highlighted) {
 			bgColor = isHovered ? GuiDraw.PANEL_BG_HOVER : GuiDraw.PANEL_BG_SELECTED;
 			borderColor = GuiDraw.BORDER_SELECTED;

@@ -205,6 +205,7 @@ public class NoteListScreen extends Screen {
 
 		backButton = addAction("notes_md.back", this::goBack);
 		pinButton = addAction("notes_md.pin", this::togglePin);
+		pinButton.setStyle(FlatButton.Style.ACCENT);
 		editButton = addAction("notes_md.edit", this::editSelected);
 		obsidianButton = addAction("notes_md.scope.obsidian", () -> activeNote.openInObsidian());
 		obsidianButton.setTooltip(Tooltip.create(Component.translatable("notes_md.openInObsidian")));
@@ -277,7 +278,9 @@ public class NoteListScreen extends Screen {
 		obsidianButton.visible = shown && inVault;
 		copyButton.visible = shown;
 		deleteButton.visible = shown;
-		pinButton.setMessage(Component.translatable(shown && activeNote.isPinned() ? "notes_md.unpin" : "notes_md.pin"));
+		boolean pinned = shown && activeNote.isPinned();
+		pinButton.setMessage(Component.translatable(pinned ? "notes_md.unpin" : "notes_md.pin"));
+		pinButton.setHighlighted(pinned);
 
 		List<FlatButton> actions = new ArrayList<>();
 		int total = 0;
