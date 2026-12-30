@@ -1,0 +1,1229 @@
+package dev.sarik.notesmd.note;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.FileVisitOption;
+import java.nio.file.FileVisitResult;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.security.MessageDigest;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.BitSet;
+import java.util.Comparator;
+import java.util.EnumSet;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+import dev.sarik.notesmd.NotesMd;
+import dev.sarik.notesmd.config.NotesConfig;
+import dev.sarik.notesmd.markdown.MarkdownLayout;
+import dev.sarik.notesmd.markdown.MarkdownParser;
+import dev.sarik.notesmd.markdown.ParsedDocument;
+import dev.sarik.notesmd.markdown.RenderedDocument;
+import dev.sarik.notesmd.util.NotesToast;
+import dev.sarik.notesmd.util.StoragePaths;
+import dev.sarik.notesmd.util.TextFiles;
+import dev.sarik.notesmd.util.TextPreserve;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.resources.language.I18n;
+
+/**
+ * Represents a single Markdown or plain-text note with lazy loading, atomic persistence,
+ * Obsidian vault integration, Markdown/HUD render caches, and encoding-safe task toggling.
+ */
+public class Note {
+
+	private static final int PREVIEW_READ_BYTES = 2048;
+	private static final int MAX_WALK_DEPTH = 16;
+
+	private static final Set<String> WINDOWS_RESERVED_NAMES = Set.of(
+			"CON", "PRN", "AUX", "NUL",
+			"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+			"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9");
+
+	private static DateTimeFormatter cachedDateFormatter;
+	private static long cachedDateFormatterRev = -1L;
+
+	private String title;
+	private String rawText;
+	private boolean bodyLoaded;
+	private boolean loadFailed;
+	private Charset sourceCharset;
+	private boolean sourceHasBom;
+
+	private NoteScope scope;
+	private File diskFile;
+	private NoteScope diskScope;
+	private Path diskPath;
+
+	private File saveFile;
+	private File saveDir;
+	private String extension;
+	private String relativeFolder = "";
+
+	private Path canonicalPath;
+	private long lastModified;
+	private long fileSize;
+
+	private String cachedLastModifiedStr;
+	private long cachedLastModifiedRev = -1L;
+	private String cachedLastModifiedLang;
+
+	private String previewSource;
+	private boolean previewLoaded;
+	private String cachedPreviewLine;
+	private int cachedPreviewWidth = -1;
+
+	private long contentVersion = 1L;
+	private String cachedContentHash;
+	private long cachedContentHashVersion = -1L;
+
+	private ParsedDocument parsedDoc;
+	private long parsedDocVersion = -1L;
+
+	private RenderedDocument viewerDoc;
+	private boolean viewerDocRenderMd;
+	private RenderedDocument hudDoc;
+	private boolean hudDocRenderMd;
+	private boolean hudDocRenderImg;
+	private boolean hudDocRenderMermaid;
+
+	public Note(String title, String text, NoteScope scope) {
+		this(title, text, scope, null, NotesConfig.newNoteExtension);
+	}
+
+	public Note(String title, String text, NoteScope scope, File customSaveDir, String extension) {
+		this.title = title != null ? title : "New Note";
+		this.rawText = text != null ? text : "";
+		this.bodyLoaded = true;
+		this.sourceCharset = StandardCharsets.UTF_8;
+		this.sourceHasBom = false;
+		this.scope = scope != null ? scope : NoteScope.GLOBAL;
+		this.saveDir = customSaveDir != null ? customSaveDir : this.scope.newNoteDirectory(null);
+		this.extension = normalizeExtension(extension);
+		this.previewSource = extractPreviewSnippet(this.rawText);
+		this.previewLoaded = true;
+		this.lastModified = System.currentTimeMillis();
+		this.relativeFolder = computeRelativeFolder(this.saveDir, this.scope);
+
+		updateSaveFile();
+	}
+
+	public Note(File file) {
+		pointAt(file);
+		reloadFromDisk();
+	}
+
+	private Note(File file, NoteScope scope, String relativeFolder, long lastModified, long fileSize) {
+		NoteScope resolvedScope = scope != null ? scope : NoteScope.fromParentDirectory(file.getParentFile());
+		setDiskFile(file, resolvedScope);
+		this.saveFile = file;
+		this.saveDir = file.getParentFile();
+		this.scope = this.diskScope;
+		this.title = StoragePaths.baseName(file);
+		this.extension = normalizeExtension(StoragePaths.extensionOf(file));
+		this.relativeFolder = relativeFolder != null ? relativeFolder : "";
+		this.canonicalPath = this.diskPath;
+		this.lastModified = lastModified;
+		this.fileSize = fileSize;
+		this.bodyLoaded = false;
+		this.rawText = null;
+		this.previewSource = null;
+		this.previewLoaded = false;
+	}
+
+	/**
+	 * Constructs a lazily-loaded note from directory metadata only (zero file reads until
+	 * the preview or full body is actually requested).
+	 */
+	public static Note fromDiskLazy(File file, NoteScope scope, String relativeFolder, long lastModified, long fileSize) {
+		return new Note(file, scope, relativeFolder, lastModified, fileSize);
+	}
+
+	public static Note fromPath(Path path) {
+		return new Note(path.toFile());
+	}
+
+	public void ensureLoaded() {
+		if (!bodyLoaded) {
+			reloadFromDisk();
+		}
+	}
+
+	public boolean isBodyLoaded() {
+		return bodyLoaded;
+	}
+
+	public void reloadFromDisk() {
+		Path p = diskFile != null ? diskFile.toPath() : null;
+		if (p != null && Files.isRegularFile(p)) {
+			try {
+				lastModified = Files.getLastModifiedTime(p).toMillis();
+				fileSize = Files.size(p);
+				TextFiles.Decoded decoded = TextFiles.readWithMeta(p);
+				rawText = decoded.text();
+				sourceCharset = decoded.charset();
+				sourceHasBom = decoded.hasBom();
+				loadFailed = false;
+			} catch (IOException e) {
+				NotesMd.LOGGER.warn("Failed to read note {}", p, e);
+				loadFailed = true;
+			}
+		}
+		if (rawText == null) {
+			rawText = "";
+		}
+		bodyLoaded = true;
+		previewSource = extractPreviewSnippet(rawText);
+		previewLoaded = true;
+		cachedPreviewLine = null;
+		cachedPreviewWidth = -1;
+		cachedLastModifiedStr = null;
+		bumpContentVersion();
+	}
+
+	public void repointPath(Path newPath) {
+		pointAt(newPath.toFile());
+		reloadFromDisk();
+	}
+
+	/** Restores unsaved title and scope changes back to the file currently on disk. */
+	public void revertToDiskFile() {
+		if (diskFile != null) {
+			pointAt(diskFile, diskScope);
+		}
+	}
+
+	private void pointAt(File file) {
+		pointAt(file, NoteScope.fromParentDirectory(file.getParentFile()));
+	}
+
+	private void pointAt(File file, NoteScope fileScope) {
+		setDiskFile(file, fileScope);
+		this.saveFile = file;
+		this.saveDir = file.getParentFile();
+		this.title = StoragePaths.baseName(file);
+		this.extension = normalizeExtension(StoragePaths.extensionOf(file));
+		this.scope = fileScope;
+		this.relativeFolder = computeRelativeFolder(this.saveDir, this.scope);
+		this.canonicalPath = this.diskPath;
+	}
+
+	private void setDiskFile(File file, NoteScope fileScope) {
+		this.diskFile = file;
+		this.diskScope = fileScope;
+		this.diskPath = StoragePaths.canonicalize(file.toPath());
+	}
+
+	public Note setTitle(String newTitle) {
+		this.title = newTitle != null ? newTitle : "";
+		updateSaveFile();
+		return this;
+	}
+
+	public Note setText(String text) {
+		this.rawText = text != null ? text : "";
+		this.bodyLoaded = true;
+		this.previewSource = extractPreviewSnippet(this.rawText);
+		this.previewLoaded = true;
+		this.cachedPreviewLine = null;
+		this.cachedPreviewWidth = -1;
+		bumpContentVersion();
+		return this;
+	}
+
+	public Note setScope(NoteScope newScope) {
+		if (newScope != null && newScope != this.scope) {
+			this.scope = newScope;
+			this.saveDir = diskFile != null && diskScope == newScope
+					? diskFile.getParentFile()
+					: this.scope.newNoteDirectory(null);
+			this.relativeFolder = computeRelativeFolder(this.saveDir, this.scope);
+			updateSaveFile();
+		} else if (this.scope == null) {
+			catchNullScope();
+			updateSaveFile();
+		}
+		return this;
+	}
+
+	public String getTitle() {
+		return title;
+	}
+
+	public String getRawText() {
+		ensureLoaded();
+		return rawText;
+	}
+
+	public String getFilteredText() {
+		return TextPreserve.filter(getRawText());
+	}
+
+	/** Path of the note's file on disk, ignoring unsaved title/scope edits. Null if never saved. */
+	public Path getDiskPath() {
+		return diskPath;
+	}
+
+	public boolean isLoadFailed() {
+		return loadFailed;
+	}
+
+	public boolean isChangedOnDisk() {
+		return diskFile != null
+				&& (!diskFile.isFile() || diskFile.lastModified() != lastModified || diskFile.length() != fileSize);
+	}
+
+	public File getSaveFile() {
+		return saveFile;
+	}
+
+	public Path getCanonicalPath() {
+		if (canonicalPath == null && saveFile != null) {
+			canonicalPath = StoragePaths.canonicalize(saveFile.toPath());
+		}
+		return canonicalPath;
+	}
+
+	public NoteScope getScope() {
+		return scope;
+	}
+
+	public String getExtension() {
+		return extension;
+	}
+
+	public String getRelativeFolder() {
+		return relativeFolder;
+	}
+
+	public long getContentVersion() {
+		return contentVersion;
+	}
+
+	public void invalidateRenderCaches() {
+		viewerDoc = null;
+		hudDoc = null;
+	}
+
+	public void invalidateAllCaches() {
+		parsedDoc = null;
+		parsedDocVersion = -1L;
+		viewerDoc = null;
+		hudDoc = null;
+	}
+
+	private void bumpContentVersion() {
+		contentVersion++;
+		parsedDoc = null;
+		parsedDocVersion = -1L;
+		viewerDoc = null;
+		hudDoc = null;
+		cachedContentHash = null;
+		cachedContentHashVersion = -1L;
+	}
+
+	public ParsedDocument getOrParseDocument() {
+		ensureLoaded();
+		if (parsedDoc != null && parsedDocVersion == contentVersion) {
+			return parsedDoc;
+		}
+		parsedDoc = MarkdownParser.parse(rawText);
+		parsedDocVersion = contentVersion;
+		return parsedDoc;
+	}
+
+	public RenderedDocument getOrBuildViewerDocument(Font font, int width, BitSet foldOverrides) {
+		ensureLoaded();
+		long foldHash = MarkdownLayout.computeFoldHash(foldOverrides);
+		long cfgRev = NotesConfig.getRevision();
+		boolean renderMd = NotesConfig.renderMarkdown;
+		if (viewerDoc != null
+				&& viewerDoc.contentVersion() == contentVersion
+				&& viewerDoc.layoutWidth() == width
+				&& viewerDoc.foldStateHash() == foldHash
+				&& viewerDoc.configRevision() == cfgRev
+				&& viewerDocRenderMd == renderMd) {
+			return viewerDoc;
+		}
+		MarkdownLayout.Options opts = MarkdownLayout.Options.forViewer(getCanonicalPath(), contentVersion);
+		if (!renderMd) {
+			viewerDoc = MarkdownLayout.layoutPlainText(getFilteredText(), font, width, opts);
+		} else {
+			ParsedDocument parsed = getOrParseDocument();
+			viewerDoc = MarkdownLayout.layout(parsed, font, width, foldOverrides, opts);
+		}
+		viewerDocRenderMd = renderMd;
+		return viewerDoc;
+	}
+
+	public RenderedDocument getOrBuildHudDocument(Font font, int width) {
+		ensureLoaded();
+		long cfgRev = NotesConfig.getRevision();
+		boolean md = NotesConfig.renderMarkdown && NotesConfig.markdownInPinnedNote;
+		boolean img = NotesConfig.renderImages && NotesConfig.imagesInPinnedNote;
+		boolean mmd = NotesConfig.renderMermaid && NotesConfig.mermaidInPinnedNote;
+		if (hudDoc != null
+				&& hudDoc.contentVersion() == contentVersion
+				&& hudDoc.layoutWidth() == width
+				&& hudDoc.configRevision() == cfgRev
+				&& hudDocRenderMd == md
+				&& hudDocRenderImg == img
+				&& hudDocRenderMermaid == mmd) {
+			return hudDoc;
+		}
+		MarkdownLayout.Options opts = MarkdownLayout.Options.forHud(getCanonicalPath(), contentVersion);
+		if (md) {
+			ParsedDocument parsed = getOrParseDocument();
+			hudDoc = MarkdownLayout.layout(parsed, font, width, null, opts);
+		} else {
+			hudDoc = MarkdownLayout.layoutPlainText(getFilteredText(), font, width, opts);
+		}
+		hudDocRenderMd = md;
+		hudDocRenderImg = img;
+		hudDocRenderMermaid = mmd;
+		return hudDoc;
+	}
+
+	public void updateSaveFile() {
+		if (saveDir == null) {
+			updateSaveDir();
+		}
+		saveFile = pointsAtDiskFile(saveDir, title)
+				? diskFile
+				: new File(saveDir, uncollidingSaveName(saveDir, title, diskPath) + "." + extension);
+		canonicalPath = StoragePaths.canonicalize(saveFile.toPath());
+	}
+
+	private boolean pointsAtDiskFile(File targetDir, String targetTitle) {
+		if (diskFile == null || targetDir == null || targetTitle == null) {
+			return false;
+		}
+		Path dirCanon = StoragePaths.canonicalize(targetDir.toPath());
+		Path diskParentCanon = diskFile.getParentFile() != null
+				? StoragePaths.canonicalize(diskFile.getParentFile().toPath())
+				: null;
+		return targetTitle.equals(StoragePaths.baseName(diskFile))
+				&& extension.equals(StoragePaths.extensionOf(diskFile))
+				&& dirCanon != null && dirCanon.equals(diskParentCanon);
+	}
+
+	public void updateSaveDir() {
+		if (scope != null) {
+			saveDir = scope.newNoteDirectory(null);
+		} else {
+			catchNullScope();
+		}
+	}
+
+	/**
+	 * Returns a single-line preview truncated to {@code width} pixels.
+	 * For lazily-loaded disk notes, reads only the first 2 KB on demand the first time a row is drawn.
+	 */
+	public String getPreview(int width) {
+		if (cachedPreviewLine != null && cachedPreviewWidth == width) {
+			return cachedPreviewLine;
+		}
+		if (!previewLoaded) {
+			previewSource = diskFile != null ? readPreviewSnippet(diskFile.toPath()) : "";
+			previewLoaded = true;
+		}
+		String preview = previewSource != null ? previewSource : "";
+		Minecraft mc = Minecraft.getInstance();
+		Font font = mc != null ? mc.font : null;
+		if (font != null && width > 0 && font.width(preview) > width) {
+			preview = ellipsize(font, preview, width);
+		}
+		cachedPreviewLine = preview;
+		cachedPreviewWidth = width;
+		return preview;
+	}
+
+	public long getLastModified() {
+		return lastModified;
+	}
+
+	public long getFileSize() {
+		return fileSize;
+	}
+
+	public String getLastModifiedString() {
+		long rev = NotesConfig.getRevision();
+		String langCode = currentLanguageCode();
+		if (cachedLastModifiedStr != null
+				&& cachedLastModifiedRev == rev
+				&& langCode.equals(cachedLastModifiedLang)) {
+			return cachedLastModifiedStr;
+		}
+		ZonedDateTime zdt = ZonedDateTime.ofInstant(Instant.ofEpochMilli(lastModified), ZoneId.systemDefault());
+		cachedLastModifiedStr = I18n.get("notes_md.lastModified") + ": " + getDateFormatter().format(zdt);
+		cachedLastModifiedRev = rev;
+		cachedLastModifiedLang = langCode;
+		return cachedLastModifiedStr;
+	}
+
+	private static String currentLanguageCode() {
+		try {
+			Minecraft mc = Minecraft.getInstance();
+			if (mc != null && mc.getLanguageManager() != null) {
+				String selected = mc.getLanguageManager().getSelected();
+				return selected != null ? selected : "";
+			}
+		} catch (Exception ignored) {
+		}
+		return "";
+	}
+
+	private static DateTimeFormatter getDateFormatter() {
+		long rev = NotesConfig.getRevision();
+		if (cachedDateFormatter == null || cachedDateFormatterRev != rev) {
+			try {
+				cachedDateFormatter = DateTimeFormatter.ofPattern(NotesConfig.dateFormat);
+			} catch (IllegalArgumentException e) {
+				cachedDateFormatter = DateTimeFormatter.ofPattern("M/d/yy h:mm a");
+			}
+			cachedDateFormatterRev = rev;
+		}
+		return cachedDateFormatter;
+	}
+
+	public String getUncollidingSaveName(String name) {
+		if (saveDir == null) {
+			updateSaveDir();
+		}
+		return uncollidingSaveName(saveDir, name, diskPath);
+	}
+
+	private static String uncollidingSaveName(File dir, String name, Path ownPrevCanon) {
+		String clean = sanitizeFileName(name);
+		String candidate = clean;
+		while (collidesInDir(dir, candidate, ownPrevCanon)) {
+			candidate = candidate + "-";
+		}
+		return candidate;
+	}
+
+	private static boolean collidesInDir(File dir, String baseName, Path ownPrevCanon) {
+		if (dir == null) {
+			return false;
+		}
+		for (String ext : StoragePaths.NOTE_EXTENSIONS) {
+			File f = new File(dir, baseName + "." + ext);
+			if (f.exists()) {
+				Path fCanon = StoragePaths.canonicalize(f.toPath());
+				if (ownPrevCanon == null || !ownPrevCanon.equals(fCanon)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	public String getSaveName() {
+		return addFileExtension(getUncollidingSaveName(title));
+	}
+
+	public String addFileExtension(String name) {
+		return name + "." + extension;
+	}
+
+	/**
+	 * Atomic UTF-8 save: writes via temp file, moves atomically, updates {@code title} to match
+	 * the final sanitized/deduplicated filename stem, removes old file on rename/move,
+	 * updates {@link NoteIndex}, and notifies {@link NotesMd#onNoteSaved(Note)}.
+	 */
+	public boolean save() {
+		ensureLoaded();
+		if (loadFailed) {
+			NotesMd.LOGGER.error("Not saving {}: it could not be read, so saving would overwrite its content", diskFile);
+			return false;
+		}
+		updateSaveFile();
+		Path target = saveFile.toPath();
+		try {
+			Path newCanon = StoragePaths.writeStringAtomic(target, rawText);
+			Path oldCanon = diskFile != null ? StoragePaths.canonicalize(diskFile.toPath()) : null;
+
+			if (oldCanon != null && !oldCanon.equals(newCanon) && Files.exists(oldCanon)) {
+				try {
+					Files.deleteIfExists(oldCanon);
+					NoteIndex.INSTANCE.removeFile(oldCanon);
+				} catch (IOException e) {
+					NotesMd.LOGGER.warn("Failed to delete previous note file {}: {}", oldCanon, e.getMessage());
+				}
+			}
+
+			setDiskFile(saveFile, scope);
+			this.title = StoragePaths.baseName(saveFile);
+			this.canonicalPath = newCanon;
+			this.sourceCharset = StandardCharsets.UTF_8;
+			this.sourceHasBom = false;
+			this.lastModified = Files.getLastModifiedTime(target).toMillis();
+			this.fileSize = Files.size(target);
+			this.cachedLastModifiedStr = null;
+			this.previewSource = extractPreviewSnippet(rawText);
+			this.previewLoaded = true;
+			this.cachedPreviewLine = null;
+			this.cachedPreviewWidth = -1;
+
+			NotesMd.recordSelfWrite(newCanon, this.lastModified, this.fileSize);
+			NoteIndex.INSTANCE.indexFile(newCanon, scopeRootForIndex(this.scope));
+			NotesMd.onNoteSaved(this);
+			return true;
+		} catch (Exception e) {
+			NotesMd.LOGGER.error("Failed to save note {}", target, e);
+			return false;
+		}
+	}
+
+	/**
+	 * Saves draft edits (title, body, scope) without mutating this Note in-place unless the disk
+	 * write succeeds. Prevents live HUD/viewer corruption if saving fails or is cancelled.
+	 */
+	public boolean saveDraft(String newTitle, String newText, NoteScope newScope) {
+		ensureLoaded();
+		if (loadFailed) {
+			NotesMd.LOGGER.error("Not saving draft for {}: original file failed to load", diskFile);
+			return false;
+		}
+
+		NoteScope targetScope = newScope != null ? newScope : (this.scope != null ? this.scope : NoteScope.GLOBAL);
+		File targetDir;
+		if (diskFile != null && diskScope == targetScope) {
+			targetDir = diskFile.getParentFile();
+		} else if (targetScope == this.scope && this.saveDir != null) {
+			targetDir = this.saveDir;
+		} else {
+			targetDir = targetScope.newNoteDirectory(null);
+		}
+		if (targetDir == null) {
+			targetDir = targetScope.newNoteDirectory(null);
+		}
+
+		String candidateTitle = newTitle != null ? newTitle : "";
+		String candidateText = TextPreserve.applyEditorText(this.rawText, newText);
+		File targetFile = pointsAtDiskFile(targetDir, candidateTitle)
+				? diskFile
+				: new File(targetDir, uncollidingSaveName(targetDir, candidateTitle, diskPath) + "." + extension);
+
+		Path targetPath = targetFile.toPath();
+		try {
+			Path newCanon = StoragePaths.writeStringAtomic(targetPath, candidateText);
+			Path oldCanon = diskFile != null ? StoragePaths.canonicalize(diskFile.toPath()) : null;
+
+			if (oldCanon != null && !oldCanon.equals(newCanon) && Files.exists(oldCanon)) {
+				try {
+					Files.deleteIfExists(oldCanon);
+					NoteIndex.INSTANCE.removeFile(oldCanon);
+				} catch (IOException e) {
+					NotesMd.LOGGER.warn("Failed to delete previous note file {}: {}", oldCanon, e.getMessage());
+				}
+			}
+
+			// Commit to in-memory state only after the write succeeded
+			this.scope = targetScope;
+			this.saveDir = targetDir;
+			this.saveFile = targetFile;
+			this.relativeFolder = computeRelativeFolder(targetDir, targetScope);
+			setDiskFile(targetFile, targetScope);
+			this.title = StoragePaths.baseName(targetFile);
+			this.rawText = candidateText;
+			this.bodyLoaded = true;
+			this.sourceCharset = StandardCharsets.UTF_8;
+			this.sourceHasBom = false;
+			this.canonicalPath = newCanon;
+			this.lastModified = Files.getLastModifiedTime(targetPath).toMillis();
+			this.fileSize = Files.size(targetPath);
+			this.cachedLastModifiedStr = null;
+			this.previewSource = extractPreviewSnippet(candidateText);
+			this.previewLoaded = true;
+			this.cachedPreviewLine = null;
+			this.cachedPreviewWidth = -1;
+			bumpContentVersion();
+
+			NotesMd.recordSelfWrite(newCanon, this.lastModified, this.fileSize);
+			NoteIndex.INSTANCE.indexFile(newCanon, scopeRootForIndex(this.scope));
+			NotesMd.onNoteSaved(this);
+			return true;
+		} catch (Exception e) {
+			NotesMd.LOGGER.error("Failed to save draft for note {}", targetPath, e);
+			return false;
+		}
+	}
+
+	/**
+	 * Toggles a Markdown task checkbox on the given 0-based source line, preserving the file's
+	 * original line endings (CRLF/LF), charset, and BOM via {@link TextPreserve#replaceLinePreserving}
+	 * and {@link TextFiles}.
+	 */
+	public boolean toggleTaskLine(int sourceLineIndex, char expectedState) {
+		ensureLoaded();
+		if (loadFailed || rawText == null || sourceLineIndex < 0) {
+			return false;
+		}
+		String line = extractLineAt(rawText, sourceLineIndex);
+		if (line == null) {
+			return false;
+		}
+		int bracketIdx = findTaskBracketIndex(line);
+		if (bracketIdx < 0 || bracketIdx + 2 >= line.length()) {
+			return false;
+		}
+		char actual = line.charAt(bracketIdx + 1);
+		char actualNorm = (actual == 'X') ? 'x' : actual;
+		char expectedNorm = (expectedState == 'X') ? 'x' : expectedState;
+		if (actualNorm != expectedNorm) {
+			return false;
+		}
+		char nextState = (actualNorm == 'x') ? ' ' : 'x';
+		String updatedLine = line.substring(0, bracketIdx + 1) + nextState + line.substring(bracketIdx + 2);
+		String rebuilt = TextPreserve.replaceLinePreserving(rawText, sourceLineIndex, updatedLine);
+		if (rebuilt == null) {
+			return false;
+		}
+
+		String before = rawText;
+		setText(rebuilt);
+		if (!writePreservingEncoding()) {
+			setText(before);
+			NotesToast.saveFailed(saveFile != null ? saveFile.getName() : title);
+			return false;
+		}
+		return true;
+	}
+
+	private boolean writePreservingEncoding() {
+		if (diskFile == null || sourceCharset == null) {
+			return save();
+		}
+		Path target = diskFile.toPath();
+		try {
+			byte[] encoded = TextFiles.encode(rawText, sourceCharset, sourceHasBom);
+			Path newCanon = StoragePaths.writeBytesAtomic(target, encoded);
+			this.canonicalPath = newCanon;
+			this.lastModified = Files.getLastModifiedTime(target).toMillis();
+			this.fileSize = Files.size(target);
+			this.cachedLastModifiedStr = null;
+			this.previewSource = extractPreviewSnippet(rawText);
+			this.previewLoaded = true;
+			this.cachedPreviewLine = null;
+			this.cachedPreviewWidth = -1;
+
+			NotesMd.recordSelfWrite(newCanon, this.lastModified, this.fileSize);
+			NoteIndex.INSTANCE.indexFile(newCanon, scopeRootForIndex(this.scope));
+			NotesMd.onNoteSaved(this);
+			return true;
+		} catch (Exception e) {
+			NotesMd.LOGGER.error("Failed to write task toggle for {}", target, e);
+			return false;
+		}
+	}
+
+	private static String extractLineAt(String text, int targetLine) {
+		int len = text.length();
+		int currentLine = 0;
+		int lineStart = 0;
+		int i = 0;
+		while (i <= len) {
+			boolean atEnd = i == len;
+			boolean isNewline = !atEnd && (text.charAt(i) == '\n' || text.charAt(i) == '\r');
+			if (atEnd || isNewline) {
+				if (currentLine == targetLine) {
+					return text.substring(lineStart, i);
+				}
+				if (atEnd) {
+					return null;
+				}
+				if (text.charAt(i) == '\r' && i + 1 < len && text.charAt(i + 1) == '\n') {
+					i += 2;
+				} else {
+					i++;
+				}
+				lineStart = i;
+				currentLine++;
+				continue;
+			}
+			i++;
+		}
+		return null;
+	}
+
+	private static int findTaskBracketIndex(String line) {
+		int i = 0;
+		int n = line.length();
+		while (i < n && (line.charAt(i) == ' ' || line.charAt(i) == '\t' || line.charAt(i) == '>')) {
+			i++;
+		}
+		if (i >= n) return -1;
+		char c = line.charAt(i);
+		if ((c == '-' || c == '*' || c == '+') && i + 1 < n && (line.charAt(i + 1) == ' ' || line.charAt(i + 1) == '\t')) {
+			i += 2;
+		} else if (Character.isDigit(c)) {
+			while (i < n && Character.isDigit(line.charAt(i))) i++;
+			if (i + 1 < n && (line.charAt(i) == '.' || line.charAt(i) == ')') && (line.charAt(i + 1) == ' ' || line.charAt(i + 1) == '\t')) {
+				i += 2;
+			} else {
+				return -1;
+			}
+		} else {
+			return -1;
+		}
+		while (i < n && (line.charAt(i) == ' ' || line.charAt(i) == '\t')) i++;
+		if (i + 2 < n && line.charAt(i) == '[' && line.charAt(i + 2) == ']') {
+			return i;
+		}
+		return -1;
+	}
+
+	public boolean tryOpenExternal() {
+		if (diskFile == null || !diskFile.isFile()) {
+			return false;
+		}
+		StoragePaths.openExternally(diskFile);
+		return true;
+	}
+
+	public boolean copy() {
+		ensureLoaded();
+		if (loadFailed) {
+			return false;
+		}
+		return new Note(title + " Copy", rawText, scope, saveDir, extension).save();
+	}
+
+	public void delete() {
+		if (diskFile != null && deleteFile()) {
+			NoteIndex.INSTANCE.removeFile(diskPath);
+		}
+		NotesMd.onNoteDeleted(this);
+	}
+
+	private boolean deleteFile() {
+		Path vault = trashVault();
+		if (vault == null) {
+			return diskFile.delete();
+		}
+		try {
+			Obsidian.moveToTrash(vault, diskFile.toPath());
+			return true;
+		} catch (IOException e) {
+			NotesMd.LOGGER.error("Failed to move {} to the vault's trash folder", diskFile, e);
+			return false;
+		}
+	}
+
+	public boolean isDeletedToTrash() {
+		return trashVault() != null;
+	}
+
+	private Path trashVault() {
+		Path vault = NoteScope.obsidianVaultFor(diskPath);
+		return Obsidian.keepsDeletedNotes(vault) ? vault : null;
+	}
+
+	public void openInObsidian() {
+		if (NoteScope.obsidianVaultFor(diskPath) != null) {
+			StoragePaths.openUri(Obsidian.openUri(diskPath));
+		}
+	}
+
+	public static Note forMissingLink(String link, Note from) {
+		NoteScope scope = from.scope != null ? from.scope : NoteScope.GLOBAL;
+		Path current = from.diskPath != null ? from.diskPath.getParent() : null;
+		Path newNotes = scope.newNoteDirectory(current).toPath();
+		Path root = scope == NoteScope.GLOBAL ? NoteScope.vaultRoot() : null;
+		Obsidian.LinkTarget target = Obsidian.linkTarget(link, root != null ? root : newNotes, current, newNotes);
+		File folder = (root != null ? target.folder() : newNotes).toFile();
+		return new Note(target.title(), "", scope, folder, NotesConfig.newNoteExtension);
+	}
+
+	public void catchNullScope() {
+		scope = NoteScope.GLOBAL;
+		saveDir = scope.currentSaveDirectory();
+		NotesMd.LOGGER.error("No scope found for note '{}'. Falling back to Global scope.", getTitle());
+	}
+
+	public String getContentHash() {
+		ensureLoaded();
+		if (cachedContentHash != null && cachedContentHashVersion == contentVersion) {
+			return cachedContentHash;
+		}
+		cachedContentHash = sha256Text(rawText != null ? rawText : "");
+		cachedContentHashVersion = contentVersion;
+		return cachedContentHash;
+	}
+
+	/** Computes the SHA-256 hex digest of a file's decoded text (matching {@link #getContentHash()} across encodings). */
+	public static String sha256File(Path path) {
+		if (path == null) {
+			return null;
+		}
+		try {
+			String decoded = TextFiles.read(path);
+			return sha256Text(decoded);
+		} catch (Exception e) {
+			return null;
+		}
+	}
+
+	public static String sha256Text(String text) {
+		try {
+			MessageDigest md = MessageDigest.getInstance("SHA-256");
+			byte[] bytes = (text != null ? text : "").getBytes(StandardCharsets.UTF_8);
+			return HexFormat.of().formatHex(md.digest(bytes));
+		} catch (Exception e) {
+			return "";
+		}
+	}
+
+	/**
+	 * Cross-platform safe filename sanitizer:
+	 * strips invalid path chars ({@code /\:*?"<>|} and control characters),
+	 * trims leading/trailing dots and whitespace, and prefixes {@code _} if the stem
+	 * matches a Windows reserved device name (CON, PRN, AUX, NUL, COM1-9, LPT1-9).
+	 */
+	public static String sanitizeFileName(String rawName) {
+		if (rawName == null) {
+			return "New Note";
+		}
+		StringBuilder sb = new StringBuilder(rawName.length());
+		for (int i = 0; i < rawName.length(); i++) {
+			char c = rawName.charAt(i);
+			if (c < 0x20 || c == 0x7F || isForbiddenFileChar(c)) {
+				continue;
+			}
+			sb.append(c);
+		}
+		int start = 0;
+		int end = sb.length();
+		while (start < end && (sb.charAt(start) == ' ' || sb.charAt(start) == '.')) {
+			start++;
+		}
+		while (end > start && (sb.charAt(end - 1) == ' ' || sb.charAt(end - 1) == '.')) {
+			end--;
+		}
+		String cleaned = sb.substring(start, end);
+		if (cleaned.isEmpty()) {
+			return "New Note";
+		}
+		int firstDot = cleaned.indexOf('.');
+		String stem = (firstDot >= 0 ? cleaned.substring(0, firstDot) : cleaned).toUpperCase(Locale.ROOT);
+		if (WINDOWS_RESERVED_NAMES.contains(stem)) {
+			cleaned = "_" + cleaned;
+		}
+		return cleaned;
+	}
+
+	private static boolean isForbiddenFileChar(char c) {
+		return switch (c) {
+			case '/', '\\', ':', '*', '?', '"', '<', '>', '|' -> true;
+			default -> false;
+		};
+	}
+
+	public boolean equals(Note note) {
+		if (note == null) {
+			return false;
+		}
+		if (this == note) {
+			return true;
+		}
+		Path mine = getCanonicalPath();
+		Path theirs = note.getCanonicalPath();
+		return mine != null && mine.equals(theirs);
+	}
+
+	@Override
+	public boolean equals(Object obj) {
+		return obj instanceof Note other && equals(other);
+	}
+
+	@Override
+	public int hashCode() {
+		Path p = getCanonicalPath();
+		return p != null ? p.hashCode() : 0;
+	}
+
+	public boolean isPinned() {
+		Note pinned = NotesMd.pinnedNote;
+		return pinned != null && equals(pinned);
+	}
+
+	public boolean isValidScope() {
+		return scope == NoteScope.currentWorldScope() || scope == NoteScope.GLOBAL;
+	}
+
+	/**
+	 * Lists notes for the active world/server scope (flat) and Global scope (recursive if vault).
+	 * Uses purely lazy metadata loading (no file contents read on list construction) and refreshes {@link NoteIndex}.
+	 */
+	public static List<Note> listCurrentNotes() {
+		List<Note> notes = new ArrayList<>();
+		NoteIndex newIndex = new NoteIndex();
+		NoteScope activeScope = NoteScope.hasValidWorldScope() ? NoteScope.currentWorldScope() : null;
+
+		walkRoots(currentIndexWalkRoots(), (root, file, lastModified, size, relativeFolder) -> {
+			Path fileName = file.getFileName();
+			if (fileName != null && StoragePaths.isNoteFileName(fileName.toString())) {
+				NoteScope noteScope = root.globalScope() ? NoteScope.GLOBAL : activeScope;
+				notes.add(fromDiskLazy(file.toFile(), noteScope, relativeFolder, lastModified, size));
+			}
+			newIndex.indexFile(file, root.path());
+		});
+
+		NoteIndex.INSTANCE.replaceFrom(newIndex);
+		notes.sort(Comparator.comparingLong(Note::getLastModified).reversed());
+		return notes;
+	}
+
+	/** Alias for {@link #listCurrentNotes()}. */
+	public static List<Note> getCurrentNotes() {
+		return listCurrentNotes();
+	}
+
+	/** Rebuilds {@link NoteIndex} from directory metadata only (never reads file contents). */
+	public static void rebuildIndexOnly() {
+		NoteScope.clearAttachmentsCache();
+		NoteIndex.INSTANCE.replaceFrom(indexFromRoots(currentIndexWalkRoots()));
+	}
+
+	private static List<IndexWalkRoot> currentIndexWalkRoots() {
+		Path currentRoot = null;
+		NoteScope activeScope = NoteScope.hasValidWorldScope() ? NoteScope.currentWorldScope() : null;
+		if (activeScope != null) {
+			File dir = activeScope.currentSaveDirectory();
+			if (dir != null && dir.isDirectory()) {
+				currentRoot = StoragePaths.canonicalize(dir.toPath());
+			}
+		}
+
+		File globalDir = NoteScope.GLOBAL.currentSaveDirectory();
+		Path globalRoot = null;
+		if (globalDir != null && globalDir.isDirectory()) {
+			globalRoot = StoragePaths.canonicalize(globalDir.toPath());
+		}
+
+		return rootsFromPaths(currentRoot, globalRoot, NoteScope.attachmentsRoot(), NoteScope.isVaultActive());
+	}
+
+	private static List<IndexWalkRoot> rootsFromPaths(Path currentRoot, Path globalRoot, Path attachmentsRoot, boolean vault) {
+		List<IndexWalkRoot> roots = new ArrayList<>(3);
+		if (currentRoot != null && Files.isDirectory(currentRoot)) {
+			roots.add(new IndexWalkRoot(currentRoot, 1, false, false));
+		}
+		if (globalRoot != null && Files.isDirectory(globalRoot)) {
+			roots.add(new IndexWalkRoot(globalRoot, vault ? MAX_WALK_DEPTH : 1, false, true));
+		}
+		if (attachmentsRoot != null && Files.isDirectory(attachmentsRoot)
+				&& (globalRoot == null || !attachmentsRoot.startsWith(globalRoot))) {
+			roots.add(new IndexWalkRoot(attachmentsRoot, 8, true, false));
+		}
+		return roots;
+	}
+
+	/** Minecraft-free index-only walk entry point for unit tests. */
+	static NoteIndex buildIndexFromRoots(Path currentRoot, Path globalRoot, Path attachmentsRoot, boolean vault) {
+		return indexFromRoots(rootsFromPaths(currentRoot, globalRoot, attachmentsRoot, vault));
+	}
+
+	private static NoteIndex indexFromRoots(List<IndexWalkRoot> roots) {
+		NoteIndex index = new NoteIndex();
+		walkRoots(roots, (root, file, lastModified, size, relativeFolder) -> index.indexFile(file, root.path()));
+		return index;
+	}
+
+	private record IndexWalkRoot(Path path, int maxDepth, boolean imagesOnly, boolean globalScope) {
+	}
+
+	@FunctionalInterface
+	private interface IndexFileConsumer {
+		void accept(IndexWalkRoot root, Path file, long lastModified, long size, String relativeFolder);
+	}
+
+	private static void walkRoots(List<IndexWalkRoot> roots, IndexFileConsumer consumer) {
+		for (IndexWalkRoot root : roots) {
+			if (root.maxDepth() > 1) {
+				walkRecursive(root, consumer);
+			} else {
+				walkFlat(root, consumer);
+			}
+		}
+	}
+
+	private static void walkFlat(IndexWalkRoot root, IndexFileConsumer consumer) {
+		File[] files = root.path().toFile().listFiles();
+		if (files == null) {
+			return;
+		}
+		for (File file : files) {
+			Path path = file.toPath();
+			if (!StoragePaths.isNoteFile(file) && !StoragePaths.isImageFile(path)) {
+				continue;
+			}
+			acceptIndexedFile(root, path, file.lastModified(), file.length(), false, consumer);
+		}
+	}
+
+	private static void walkRecursive(IndexWalkRoot root, IndexFileConsumer consumer) {
+		try {
+			Files.walkFileTree(root.path(), EnumSet.noneOf(FileVisitOption.class), root.maxDepth(), new SimpleFileVisitor<>() {
+				@Override
+				public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+					if (!dir.equals(root.path())) {
+						Path fn = dir.getFileName();
+						if (fn != null && StoragePaths.isHiddenOrSystemDir(fn.toString())) {
+							return FileVisitResult.SKIP_SUBTREE;
+						}
+					}
+					return FileVisitResult.CONTINUE;
+				}
+
+				@Override
+				public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+					if (attrs.isRegularFile()) {
+						acceptIndexedFile(root, file, attrs.lastModifiedTime().toMillis(), attrs.size(), true, consumer);
+					}
+					return FileVisitResult.CONTINUE;
+				}
+
+				@Override
+				public FileVisitResult visitFileFailed(Path file, IOException exc) {
+					return FileVisitResult.CONTINUE;
+				}
+			});
+		} catch (IOException ignored) {
+		}
+	}
+
+	private static void acceptIndexedFile(IndexWalkRoot root, Path file, long lastModified, long size,
+			boolean computeRelativeFolder, IndexFileConsumer consumer) {
+		Path fn = file.getFileName();
+		if (fn == null) {
+			return;
+		}
+		String name = fn.toString();
+		if (root.imagesOnly()) {
+			if (StoragePaths.isImageFileName(name)) {
+				consumer.accept(root, file, lastModified, size, "");
+			}
+			return;
+		}
+		if (!StoragePaths.isNoteFileName(name) && !StoragePaths.isImageFileName(name)) {
+			return;
+		}
+		String relative = computeRelativeFolder ? relativeFolderFrom(root.path(), file.getParent()) : "";
+		consumer.accept(root, file, lastModified, size, relative);
+	}
+
+	private static String readPreviewSnippet(Path path) {
+		try (InputStream in = Files.newInputStream(path)) {
+			byte[] buf = new byte[PREVIEW_READ_BYTES];
+			int total = 0;
+			while (total < buf.length) {
+				int read = in.read(buf, total, buf.length - total);
+				if (read < 0) {
+					break;
+				}
+				total += read;
+			}
+			if (total <= 0) {
+				return "";
+			}
+			return extractPreviewSnippet(TextFiles.decodeStart(Arrays.copyOf(buf, total)));
+		} catch (IOException e) {
+			return "";
+		}
+	}
+
+	private static String extractPreviewSnippet(String text) {
+		if (text == null || text.isEmpty()) {
+			return "";
+		}
+		String s = text.replace("\r\n", "\n").replace('\r', '\n');
+		if (s.startsWith("---\n")) {
+			int end = s.indexOf("\n---", 4);
+			if (end > 0) {
+				int after = s.indexOf('\n', end + 4);
+				s = after >= 0 ? s.substring(after + 1) : "";
+			}
+		}
+		for (String line : s.split("\n")) {
+			String t = line.trim();
+			if (!t.isEmpty() && !t.startsWith("%%")) {
+				int idx = 0;
+				while (idx < t.length() && (t.charAt(idx) == '#' || t.charAt(idx) == '>' || t.charAt(idx) == ' ')) {
+					idx++;
+				}
+				String cleaned = t.substring(idx).replace("\t", " ");
+				for (char c : TextPreserve.FILTER_CHARS) {
+					cleaned = cleaned.replace(String.valueOf(c), "");
+				}
+				if (!cleaned.isEmpty()) {
+					return cleaned;
+				}
+			}
+		}
+		return "";
+	}
+
+	private static String ellipsize(Font font, String text, int maxWidth) {
+		int dotsWidth = font.width("...");
+		if (maxWidth <= dotsWidth) {
+			return "...";
+		}
+		return font.plainSubstrByWidth(text, maxWidth - dotsWidth) + "...";
+	}
+
+	private static String normalizeExtension(String ext) {
+		if (ext == null || ext.isEmpty()) {
+			return NotesConfig.newNoteExtension;
+		}
+		String lower = ext.toLowerCase(Locale.ROOT);
+		if (lower.startsWith(".")) {
+			lower = lower.substring(1);
+		}
+		return StoragePaths.NOTE_EXTENSIONS.contains(lower) ? lower : NotesConfig.newNoteExtension;
+	}
+
+	private static String computeRelativeFolder(File dir, NoteScope scope) {
+		if (dir == null || scope != NoteScope.GLOBAL || !NoteScope.isVaultActive()) {
+			return "";
+		}
+		Path vault = NoteScope.vaultRoot();
+		if (vault == null) {
+			return "";
+		}
+		return relativeFolderFrom(vault, StoragePaths.canonicalize(dir.toPath()));
+	}
+
+	private static String relativeFolderFrom(Path root, Path dir) {
+		if (root == null || dir == null || dir.equals(root) || !dir.startsWith(root)) {
+			return "";
+		}
+		String rel = root.relativize(dir).toString().replace('\\', '/');
+		return rel.isEmpty() ? "" : rel + "/";
+	}
+
+	private static Path scopeRootForIndex(NoteScope scope) {
+		if (scope == null) {
+			return null;
+		}
+		File dir = scope.currentSaveDirectory();
+		return dir != null ? StoragePaths.canonicalize(dir.toPath()) : null;
+	}
+
+}

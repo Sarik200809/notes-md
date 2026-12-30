@@ -1,0 +1,89 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@v6
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v5
+      - name: Build and run unit tests
+        run: ./gradlew build
+      - name: Remove sources JAR
+        run: find -type f -path './build/libs/*' -name '*sources*' -delete
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mod-jar
+          path: build/libs/*
+      - name: Upload unit test report
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-test-report
+          path: build/reports/tests/test
+
+  game-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@v6
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v5
+      - name: Install software rendering
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libgl1-mesa-dri libegl1 xvfb
+      - name: Run in-game tests
+        run: xvfb-run -a -s "-screen 0 1280x720x24" ./gradlew runClientGameTest --stacktrace
+      - name: Upload screenshots and logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: game-test-results
+          path: |
+            build/run/clientGameTest/screenshots
+            build/run/clientGameTest/logs
+            build/run/clientGameTest/crash-reports
+
+  release:
+    needs: [build, game-test]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download built artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: mod-jar
+          path: dist
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd dist
+          sha256sum *.jar > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/*.jar
+            dist/SHA256SUMS.txt

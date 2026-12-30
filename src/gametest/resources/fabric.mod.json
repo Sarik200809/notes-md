@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "notes_md_gametest",
+  "version": "1.0.0",
+  "name": "Notes MD Client GameTests",
+  "environment": "client",
+  "entrypoints": {
+    "fabric-client-gametest": [
+      "dev.sarik.notesmd.gametest.NotesClientGameTest"
+    ]
+  },
+  "depends": {
+    "notes_md": "*"
+  }
+}

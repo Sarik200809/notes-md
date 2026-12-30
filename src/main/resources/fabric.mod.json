@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "id": "notes_md",
+  "version": "${version}",
+
+  "name": "Notes MD",
+  "description": "Clientside in-game Markdown notepad for Minecraft with Obsidian vault sync, Mermaid diagrams, inline images, and an interactive pinned HUD.",
+  "authors": [
+    "Sarik"
+  ],
+  "contact": {
+    "homepage": "https://github.com/Sarik200809/notes-md",
+    "sources": "https://github.com/Sarik200809/notes-md",
+    "issues": "https://github.com/Sarik200809/notes-md/issues"
+  },
+
+  "license": "LGPL-3.0-or-later",
+  "icon": "assets/notes_md/icon.png",
+
+  "accessWidener": "notes_md.accesswidener",
+
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "dev.sarik.notesmd.NotesMd"
+    ],
+    "modmenu": [
+      "dev.sarik.notesmd.compat.ModMenuCompat"
+    ]
+  },
+  "mixins": [
+    "notes_md.mixins.json"
+  ],
+
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "fabric-api": "*",
+    "minecraft": "~${minecraft_version}"
+  },
+  "suggests": {
+    "modmenu": "*"
+  }
+}

@@ -1,0 +1,10 @@
+/.gradle
+/build
+/run
+/logs
+/out
+/.idea
+*.iml
+.DS_Store
+Thumbs.db
+*.swp
