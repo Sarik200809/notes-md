@@ -125,6 +125,13 @@ public final class NotesMd implements ClientModInitializer {
 		}
 	}
 
+	/** Cancels watch handles under {@code dir} before a rename/delete (Windows handle blocking). */
+	public static void unregisterWatchedSubtree(Path dir) {
+		if (watcher != null && dir != null) {
+			watcher.unregisterSubtree(dir);
+		}
+	}
+
 	public static void recordSelfWrite(Path path, long mtimeMillis, long size) {
 		if (watcher != null && path != null) {
 			watcher.recordSelfWrite(path, mtimeMillis, size);
@@ -205,6 +212,18 @@ public final class NotesMd implements ClientModInitializer {
 	 * viewer/editor preview even if a different note was saved, keeping transcluded embeds fresh.
 	 */
 	public static void onNoteSaved(Note saved) {
+		Note currentPinned = pinnedNote;
+		if (currentPinned != null && saved != null && currentPinned != saved && currentPinned.equals(saved)) {
+			currentPinned.reloadFromDisk();
+		}
+		Minecraft mc = Minecraft.getInstance();
+		if (mc != null && mc.gui != null && saved != null) {
+			Screen screen = mc.gui.screen();
+			if (screen instanceof NoteViewScreen view && view.getNote() != null
+					&& view.getNote() != saved && view.getNote().equals(saved)) {
+				view.refreshFromDisk();
+			}
+		}
 		invalidateActiveRenderCaches();
 	}
 
@@ -331,6 +350,9 @@ public final class NotesMd implements ClientModInitializer {
 				? StoragePaths.canonicalize(NoteScope.currentWorldScope().currentSaveDirectory().toPath())
 				: null;
 		Path attachmentsRoot = NoteScope.attachmentsRoot();
+		// Directory deletions are deferred until createdNotes is fully populated (external rename).
+		List<Path> pendingDirDeletions = new ArrayList<>();
+		List<List<Path>> pendingRemovedNotes = new ArrayList<>();
 
 		for (NotesWatcher.FileChange change : result.changes()) {
 			if (change.isConfig()) {
@@ -351,7 +373,11 @@ public final class NotesMd implements ClientModInitializer {
 				continue;
 			}
 
-			if (StoragePaths.isNoteFileName(name)) {
+			boolean inNoteRoot = p != null
+					&& ((globalRoot != null && p.startsWith(globalRoot))
+							|| (scopeRoot != null && p.startsWith(scopeRoot)));
+
+			if (StoragePaths.isNoteFileName(name) && inNoteRoot) {
 				needListRefresh = true;
 				anyNoteChanged = true;
 				if (change.kind() == NotesWatcher.EventKind.DELETE) {
@@ -365,12 +391,18 @@ public final class NotesMd implements ClientModInitializer {
 				continue;
 			}
 
+			if (StoragePaths.isNoteFileName(name)) {
+				// Note-like file only under attachmentsRoot: never index/process as a note.
+				continue;
+			}
+
 			// Directory deletion: prune all indexed children under that folder and unpin if affected
 			if (change.kind() == NotesWatcher.EventKind.DELETE && p != null && NoteIndex.INSTANCE.hasEntriesUnder(p)) {
 				List<Path> removedNotes = NoteIndex.INSTANCE.removeUnder(p);
 				needListRefresh = true;
 				anyNoteChanged = true;
-				handleDirectoryDeletion(p, removedNotes, client);
+				pendingDirDeletions.add(p);
+				pendingRemovedNotes.add(removedNotes);
 			} else if (p != null && !hasHiddenPathComponent(p, globalRoot, scopeRoot, attachmentsRoot)) {
 				// An empty folder was created/deleted on disk: no indexed notes under it, but the
 				// folder tree shown by NoteListScreen must still refresh live.
@@ -379,6 +411,10 @@ public final class NotesMd implements ClientModInitializer {
 					needListRefresh = true;
 				}
 			}
+		}
+
+		for (int i = 0; i < pendingDirDeletions.size(); i++) {
+			handleDirectoryDeletion(pendingDirDeletions.get(i), pendingRemovedNotes.get(i), client, createdNotes);
 		}
 
 		if (configChanged) {
@@ -403,6 +439,12 @@ public final class NotesMd implements ClientModInitializer {
 			Path changedPath = StoragePaths.canonicalize(change.path());
 			String name = changedPath != null && changedPath.getFileName() != null ? changedPath.getFileName().toString() : "";
 			if (!StoragePaths.isNoteFileName(name)) {
+				continue;
+			}
+			boolean inNoteRoot2 = changedPath != null
+					&& ((globalRoot != null && changedPath.startsWith(globalRoot))
+							|| (scopeRoot != null && changedPath.startsWith(scopeRoot)));
+			if (!inNoteRoot2) {
 				continue;
 			}
 
@@ -490,13 +532,19 @@ public final class NotesMd implements ClientModInitializer {
 		return false;
 	}
 
-	private static void handleDirectoryDeletion(Path deletedDir, List<Path> removedNotes, Minecraft client) {
+	private static void handleDirectoryDeletion(Path deletedDir, List<Path> removedNotes, Minecraft client,
+			List<Path> createdNotes) {
 		Note currentPinned = pinnedNote;
 		if (currentPinned != null && !isBeingEdited(currentPinned, client)) {
 			Path pinnedPath = currentPinned.getDiskPath();
 			if (pinnedPath != null && (pinnedPath.startsWith(deletedDir) || removedNotes.contains(pinnedPath))) {
-				pinnedNote = null;
-				PinnedNoteHud.clearCachedState();
+				Path renamed = findMatchingContentHash(currentPinned.getContentHash(), createdNotes);
+				if (renamed != null) {
+					currentPinned.repointPath(renamed);
+				} else {
+					pinnedNote = null;
+					PinnedNoteHud.clearCachedState();
+				}
 			}
 		}
 
@@ -504,6 +552,10 @@ public final class NotesMd implements ClientModInitializer {
 		if (screen instanceof NoteViewScreen view && view.getNote() != null) {
 			Path viewPath = view.getNote().getCanonicalPath();
 			if (viewPath != null && (viewPath.startsWith(deletedDir) || removedNotes.contains(viewPath))) {
+				Path renamed = findMatchingContentHash(view.getNote().getContentHash(), createdNotes);
+				if (renamed != null) {
+					view.getNote().repointPath(renamed);
+				}
 				view.refreshFromDisk();
 			}
 		} else if (screen instanceof NoteEditScreen edit && edit.getNote() != null) {

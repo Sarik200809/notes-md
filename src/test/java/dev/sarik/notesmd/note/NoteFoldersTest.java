@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -158,8 +159,82 @@ class NoteFoldersTest {
 	@Test
 	void caseOnlyRenameWorks() throws Exception {
 		dir("farms");
+		file("farms/Note.md", "content");
 		assertTrue(Note.renameFolderUnder(tmp, "farms", "Farms"));
 		assertTrue(Files.isDirectory(tmp.resolve("Farms")));
+		assertEquals(List.of("Farms"), Note.listFoldersUnder(tmp));
+		assertEquals("content", Files.readString(tmp.resolve("Farms/Note.md")));
+		if (!Files.exists(tmp.resolve("farms"))) {
+			// Case-sensitive filesystem: the old spelling must be gone entirely.
+			assertFalse(Files.exists(tmp.resolve("farms")));
+		}
+	}
+
+	@Test
+	void deletingTrashFolderWithSymlinkDoesNotFollowIt() throws Exception {
+		Path vault = dir("Vault");
+		Files.createDirectories(vault.resolve(".obsidian"));
+		Path outside = dir("Outside");
+		Files.writeString(outside.resolve("keep.txt"), "keep");
+		Files.createDirectories(vault.resolve("Farms"));
+		Files.writeString(vault.resolve("Farms/Overview.md"), "overview");
+		Files.createSymbolicLink(vault.resolve("Farms/link-to-outside"), outside);
+		Files.createSymbolicLink(vault.resolve("Farms/linked-note.md"), outside.resolve("keep.txt"));
+
+		assertTrue(Note.deleteFolderUnder(vault, "Farms", vault));
+		assertFalse(Files.exists(vault.resolve("Farms")));
+		assertEquals("keep", Files.readString(outside.resolve("keep.txt")), "symlink target must survive");
+		try (var stream = Files.list(vault.resolve(".trash"))) {
+			List<String> trashed = stream.map(p -> p.getFileName().toString()).sorted().toList();
+			assertEquals(List.of("Overview.md"), trashed, "only the real file is trashed, links are deleted");
+		}
+	}
+
+	@Test
+	void deletingSymlinkedFolderDeletesOnlyTheLink() throws Exception {
+		Path outside = dir("Outside");
+		Files.writeString(outside.resolve("keep.md"), "keep");
+		Files.createSymbolicLink(tmp.resolve("LinkFarm"), outside);
+
+		assertTrue(Note.deleteFolderUnder(tmp, "LinkFarm", null));
+		assertFalse(Files.exists(tmp.resolve("LinkFarm")));
+		assertEquals("keep", Files.readString(outside.resolve("keep.md")), "symlink target must survive");
+	}
+
+	@Test
+	void extensionlessTrashCollisionHasNoTrailingDot() throws Exception {
+		Path vault = dir("Vault");
+		Files.createDirectories(vault.resolve(".obsidian"));
+		Files.createDirectories(vault.resolve("Farms/Sub"));
+		Files.writeString(vault.resolve("Farms/README"), "top");
+		Files.writeString(vault.resolve("Farms/Sub/README"), "sub");
+
+		assertTrue(Note.deleteFolderUnder(vault, "Farms", vault));
+		assertFalse(Files.exists(vault.resolve("Farms")));
+		List<String> names;
+		try (var stream = Files.list(vault.resolve(".trash"))) {
+			names = stream.map(p -> p.getFileName().toString()).sorted().toList();
+		}
+		assertEquals(List.of("README", "README 2"), names);
+		assertFalse(names.contains("README 2."));
+	}
+
+	@Test
+	void longUnicodeFilenamesAreCappedAt220Utf8Bytes() {
+		String accented = Note.sanitizeFileName("\u00e9".repeat(200));
+		assertTrue(accented.getBytes(StandardCharsets.UTF_8).length <= 220);
+		assertEquals(110, accented.length());
+		assertEquals(accented, new String(accented.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8));
+
+		String emoji = Note.sanitizeFileName("\ud83d\ude00".repeat(100));
+		assertTrue(emoji.getBytes(StandardCharsets.UTF_8).length <= 220);
+		assertEquals(55, emoji.codePointCount(0, emoji.length()));
+		// No split surrogate pairs: re-encoding round-trips.
+		assertEquals(emoji, new String(emoji.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8));
+		assertFalse(emoji.contains("\uFFFD"));
+
+		String longAscii = Note.sanitizeFileName("a".repeat(500));
+		assertEquals(220, longAscii.getBytes(StandardCharsets.UTF_8).length);
 	}
 
 	@Test

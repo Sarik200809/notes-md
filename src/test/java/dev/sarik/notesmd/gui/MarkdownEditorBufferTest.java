@@ -352,4 +352,133 @@ class MarkdownEditorBufferTest {
 		assertEquals("abce", buf.getText());
 		assertFalse(buf.canRedo(), "typing after an undo should clear the redo history");
 	}
+
+	// Cached lines
+
+	@Test
+	void lineOffsetsFollowEveryKindOfEdit() {
+		MarkdownEditorBuffer buf = new MarkdownEditorBuffer("ab\ncd\nef");
+		assertEquals(6, buf.getLineStartOffset(2));
+
+		buf.setCaret(0, 2, false);
+		buf.insertText("X\nY");
+		assertLineCacheMatchesText(buf);
+		buf.backspace(false);
+		assertLineCacheMatchesText(buf);
+		buf.undo();
+		assertLineCacheMatchesText(buf);
+		buf.redo();
+		assertLineCacheMatchesText(buf);
+		buf.setText("one\n\nthree\n");
+		assertLineCacheMatchesText(buf);
+		assertEquals(4, buf.getLineCount());
+	}
+
+	private static void assertLineCacheMatchesText(MarkdownEditorBuffer buf) {
+		String[] lines = buf.getText().split("\n", -1);
+		assertEquals(lines.length, buf.getLineCount());
+		int offset = 0;
+		for (int i = 0; i < lines.length; i++) {
+			assertEquals(lines[i], buf.getLine(i));
+			assertEquals(offset, buf.getLineStartOffset(i));
+			offset += lines[i].length() + 1;
+		}
+	}
+
+	// Surrogate pairs
+
+	@Test
+	void backspaceAndDeleteRemoveAWholeEmoji() {
+		MarkdownEditorBuffer buf = new MarkdownEditorBuffer("a\uD83D\uDE00b");
+		buf.setCaretOffset(3, false);
+		buf.backspace(false);
+		assertEquals("ab", buf.getText());
+
+		buf.setText("a\uD83D\uDE00b");
+		buf.setCaretOffset(1, false);
+		buf.deleteForward(false);
+		assertEquals("ab", buf.getText());
+	}
+
+	@Test
+	void theCaretNeverStopsInsideAnEmoji() {
+		MarkdownEditorBuffer buf = new MarkdownEditorBuffer("a\uD83D\uDE00b");
+		buf.setCaretOffset(1, false);
+		buf.moveHorizontal(1, false, false);
+		assertEquals(3, buf.getCaretOffset());
+		buf.moveHorizontal(-1, false, false);
+		assertEquals(1, buf.getCaretOffset());
+		buf.setCaretOffset(2, false);
+		assertNotEquals(2, buf.getCaretOffset());
+	}
+
+	// Words and punctuation
+
+	@Test
+	void wordMovementGetsPastPunctuation() {
+		MarkdownEditorBuffer buf = new MarkdownEditorBuffer("hello. world");
+		buf.setCaretOffset(0, false);
+		int previous = 0;
+		while (previous < 12) {
+			buf.moveHorizontal(1, true, false);
+			assertTrue(buf.getCaretOffset() > previous, "stuck going right at " + previous);
+			previous = buf.getCaretOffset();
+		}
+		while (previous > 0) {
+			buf.moveHorizontal(-1, true, false);
+			assertTrue(buf.getCaretOffset() < previous, "stuck going left at " + previous);
+			previous = buf.getCaretOffset();
+		}
+	}
+
+	// Lists, emphasis and code
+
+	@Test
+	void enterInFrontOfAListMarkerDoesNotAddAnotherOne() {
+		MarkdownEditorBuffer buf = new MarkdownEditorBuffer("- [ ] item");
+		buf.setCaret(0, 0, false);
+		buf.insertNewlineSmart();
+		assertEquals("\n- [ ] item", buf.getText());
+	}
+
+	@Test
+	void italicOnBoldTextKeepsItBold() {
+		MarkdownEditorBuffer buf = new MarkdownEditorBuffer("**bold**");
+		buf.setCaretOffset(2, false);
+		buf.setCaretOffset(6, true);
+		buf.toggleWrap("*");
+		assertEquals("***bold***", buf.getText());
+		buf.toggleWrap("*");
+		assertEquals("**bold**", buf.getText());
+	}
+
+	@Test
+	void headingSyntaxInsideACodeFenceIsPlainCode() {
+		MarkdownEditorBuffer buf = new MarkdownEditorBuffer("```\n# heading\n```\n# real");
+		var code = buf.describeLine(1, false);
+		assertTrue(code.codeBlock());
+		assertEquals("# heading", visible(buf, 1, false));
+		var heading = buf.describeLine(3, false);
+		assertFalse(heading.codeBlock());
+		assertEquals("real", visible(buf, 3, false));
+	}
+
+	// Undo grouping
+
+	@Test
+	void typingWithoutAPauseIsUndoneInOneStep() {
+		MarkdownEditorBuffer buf = new MarkdownEditorBuffer("");
+		long[] now = new long[1];
+		buf.clock = () -> now[0];
+
+		buf.insertText("a");
+		buf.insertText("b");
+		now[0] += 2_000_000_000L;
+		buf.insertText("c");
+		buf.undo();
+		assertEquals("ab", buf.getText());
+		buf.undo();
+		assertEquals("", buf.getText());
+		assertFalse(buf.canUndo());
+	}
 }

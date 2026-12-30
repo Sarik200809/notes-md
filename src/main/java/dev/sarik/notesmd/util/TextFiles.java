@@ -107,16 +107,34 @@ public final class TextFiles {
 	}
 
 	private static String decode(byte[] bytes, boolean mayBeCutOff) {
+		if (bytes == null || bytes.length == 0) {
+			return "";
+		}
 		if (hasUtf16Mark(bytes)) {
-			return new String(bytes, StandardCharsets.UTF_16);
+			int len = bytes.length;
+			if (mayBeCutOff && (len - 2) % 2 != 0) {
+				len--;
+			}
+			boolean be = bytes[0] == (byte) 0xFE && bytes[1] == (byte) 0xFF;
+			return new String(bytes, 2, len - 2, be ? StandardCharsets.UTF_16BE : StandardCharsets.UTF_16LE);
 		}
-		String utf8 = decodeStrict(bytes, StandardCharsets.UTF_8, mayBeCutOff);
+		byte[] effective = bytes;
+		if (bytes.length >= 3
+				&& bytes[0] == (byte) 0xEF && bytes[1] == (byte) 0xBB && bytes[2] == (byte) 0xBF) {
+			effective = Arrays.copyOfRange(bytes, 3, bytes.length);
+		}
+		String utf8 = decodeStrict(effective, StandardCharsets.UTF_8, mayBeCutOff);
 		if (utf8 != null) {
-			return utf8;
+			return stripLeadingBom(utf8);
 		}
-		String windows = Charset.isSupported("windows-1252") ? decodeStrict(bytes, Charset.forName("windows-1252"), false) : null;
+		String windows = Charset.isSupported("windows-1252") ? decodeStrict(effective, Charset.forName("windows-1252"), false) : null;
 		// Latin-1 maps every byte to a character, so nothing is ever lost here
-		return windows != null ? windows : new String(bytes, StandardCharsets.ISO_8859_1);
+		String fallback = windows != null ? windows : new String(effective, StandardCharsets.ISO_8859_1);
+		return stripLeadingBom(fallback);
+	}
+
+	private static String stripLeadingBom(String text) {
+		return text != null && text.startsWith("\uFEFF") ? text.substring(1) : text;
 	}
 
 	private static boolean hasUtf16Mark(byte[] bytes) {

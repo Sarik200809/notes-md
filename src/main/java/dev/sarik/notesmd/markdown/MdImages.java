@@ -8,12 +8,11 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.Iterator;
-import java.util.concurrent.atomic.AtomicLong;
 import javax.imageio.ImageReader;
 import javax.imageio.stream.ImageInputStream;
 import java.util.LinkedHashMap;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -35,10 +34,11 @@ import net.minecraft.util.Util;
 /**
  * Asynchronous image loader and LRU DynamicTexture cache for Markdown images.
  * 1. Reads bytes on Util.ioPool()
- * 2. Decodes PNG via NativeImage.read; JPG/GIF/BMP via ImageIO -> NativeImage
- * 3. Downscales to NotesConfig.maxImageSize
+ * 2. Validates dimensions via ImageIO ImageReader before decoding the raster
+ * 3. Downscales to NotesConfig.maxImageSize and converts to NativeImage
  * 4. Uploads DynamicTexture + TextureManager.register on the render thread
- * 5. Enforces an LRU byte budget (NotesConfig.imageCacheMB)
+ * 5. Enforces an LRU byte budget (NotesConfig.imageCacheMB) with a short grace window
+ *    and retains decoded dimensions so evicted images reload without layout thrashing
  */
 public final class MdImages {
 
@@ -54,9 +54,18 @@ public final class MdImages {
 	}
 
 	private static final AtomicInteger NEXT_ID = new AtomicInteger(0);
+	private static final int MAX_KNOWN_DIMENSIONS = 512;
+	private static final long EVICT_GRACE_NANOS = 2_000_000_000L;
 
 	// Render-thread only LRU map (accessOrder = true)
 	private final LinkedHashMap<Path, ImageEntry> cache = new LinkedHashMap<>(32, 0.75f, true);
+	private final LinkedHashMap<Path, int[]> knownDimensions = new LinkedHashMap<>(64, 0.75f, true) {
+		@Override
+		protected boolean removeEldestEntry(Map.Entry<Path, int[]> eldest) {
+			return size() > MAX_KNOWN_DIMENSIONS;
+		}
+	};
+	private final Map<Path, Long> loadedAtNanos = new HashMap<>();
 	private final Set<Path> inFlight = ConcurrentHashMap.newKeySet();
 	private final ConcurrentHashMap<Path, AtomicLong> pathEpochs = new ConcurrentHashMap<>();
 	private long totalCachedBytes = 0L;
@@ -127,13 +136,16 @@ public final class MdImages {
 								markLoadFinished();
 								return;
 							}
-							registerTextureOnRenderThread(key, decoded);
-							markLoadFinished();
+							boolean dimensionsChanged = registerTextureOnRenderThread(key, decoded);
+							if (dimensionsChanged) {
+								markLoadFinished();
+							}
 						});
 					});
 		}
 
-		return new ImageEntry(null, 0, 0, 0, State.LOADING);
+		int[] dims = knownDimensions.get(key);
+		return new ImageEntry(null, dims != null ? dims[0] : 0, dims != null ? dims[1] : 0, 0, State.LOADING);
 	}
 
 	/** Evicts a single image path (e.g. when modified/deleted on disk by NotesWatcher). */
@@ -144,6 +156,12 @@ public final class MdImages {
 		Path key = imagePath.toAbsolutePath().normalize();
 		pathEpochs.computeIfAbsent(key, ignored -> new AtomicLong()).incrementAndGet();
 		inFlight.remove(key);
+		knownDimensions.remove(key);
+		loadedAtNanos.remove(key);
+		removeCachedOnly(key);
+	}
+
+	private void removeCachedOnly(Path key) {
 		ImageEntry removed = cache.remove(key);
 		if (removed != null) {
 			totalCachedBytes = Math.max(0L, totalCachedBytes - removed.bytes());
@@ -156,16 +174,28 @@ public final class MdImages {
 	/** Releases all cached textures (called on screen removed() or CLIENT_STOPPING). */
 	public void evictAll() {
 		cacheEpoch.incrementAndGet();
+		inFlight.clear();
+		loadedAtNanos.clear();
 		for (ImageEntry entry : cache.values()) if (entry.textureId() != null) releaseTexture(entry.textureId());
-		cache.clear(); totalCachedBytes = 0L;
+		cache.clear();
+		totalCachedBytes = 0L;
 	}
 
-	public void trimToBudget() { evictOverBudget(null); }
-	public void clearOnImageLoadedCallback() { onImageLoadedCallback = null; }
+	public void trimToBudget() {
+		evictOverBudget(null, true);
+	}
+
+	public void clearOnImageLoadedCallback() {
+		onImageLoadedCallback = null;
+	}
 
 	public void releaseAll() {
 		shuttingDown = true;
 		cacheEpoch.incrementAndGet();
+		inFlight.clear();
+		pathEpochs.clear();
+		knownDimensions.clear();
+		loadedAtNanos.clear();
 		for (ImageEntry entry : cache.values()) {
 			if (entry.textureId() != null) {
 				releaseTexture(entry.textureId());
@@ -175,12 +205,15 @@ public final class MdImages {
 		totalCachedBytes = 0L;
 	}
 
-	private void registerTextureOnRenderThread(Path key, NativeImage nativeImage) {
-		// Replace any stale entry
-		evict(key);
+	private boolean registerTextureOnRenderThread(Path key, NativeImage nativeImage) {
+		// Replace any stale cached texture without bumping pathEpochs or dropping known dimensions
+		removeCachedOnly(key);
+		loadedAtNanos.remove(key);
 
 		int w = nativeImage.getWidth();
 		int h = nativeImage.getHeight();
+		int[] prev = knownDimensions.get(key);
+		boolean dimensionsChanged = prev == null || prev[0] != w || prev[1] != h;
 		long bytes = (long) w * (long) h * 4L;
 		Identifier id = Identifier.fromNamespaceAndPath(NotesMd.MOD_ID, "md_img_" + NEXT_ID.incrementAndGet());
 
@@ -188,23 +221,36 @@ public final class MdImages {
 			DynamicTexture tex = new DynamicTexture(() -> id.toString(), nativeImage);
 			Minecraft.getInstance().getTextureManager().register(id, tex);
 			cache.put(key, new ImageEntry(id, w, h, bytes, State.READY));
+			knownDimensions.put(key, new int[] { w, h });
+			loadedAtNanos.put(key, System.nanoTime());
 			totalCachedBytes += bytes;
-			evictOverBudget(key);
+			evictOverBudget(key, false);
+			return dimensionsChanged;
 		} catch (Exception e) {
 			nativeImage.close();
 			NotesMd.LOGGER.warn("Failed to upload dynamic texture for {}: {}", key, e.getMessage());
 			cache.put(key, new ImageEntry(null, 0, 0, 0, State.FAILED));
+			return true;
 		}
 	}
 
-	private void evictOverBudget(Path keepKey) {
+	private void evictOverBudget(Path keepKey, boolean ignoreGrace) {
 		long budget = (long) Math.max(1, NotesConfig.imageCacheMB) * 1024L * 1024L;
+		long now = System.nanoTime();
 		Iterator<Map.Entry<Path, ImageEntry>> it = cache.entrySet().iterator();
 		while (totalCachedBytes > budget && cache.size() > 1 && it.hasNext()) {
 			Map.Entry<Path, ImageEntry> eldest = it.next();
-			if (keepKey != null && eldest.getKey().equals(keepKey)) continue;
+			Path eldestKey = eldest.getKey();
+			if (keepKey != null && eldestKey.equals(keepKey)) continue;
+			if (!ignoreGrace) {
+				Long loadedAt = loadedAtNanos.get(eldestKey);
+				if (loadedAt != null && now - loadedAt < EVICT_GRACE_NANOS) {
+					continue;
+				}
+			}
 			ImageEntry entry = eldest.getValue();
 			it.remove();
+			loadedAtNanos.remove(eldestKey);
 			totalCachedBytes = Math.max(0L, totalCachedBytes - entry.bytes());
 			if (entry.textureId() != null) {
 				releaseTexture(entry.textureId());
@@ -233,8 +279,6 @@ public final class MdImages {
 				return null;
 			}
 			byte[] data = Files.readAllBytes(path);
-			String name = path.getFileName().toString().toLowerCase(Locale.ROOT);
-
 
 			// Validate dimensions before allocating the full raster.
 			System.setProperty("java.awt.headless", "true");
@@ -253,22 +297,6 @@ public final class MdImages {
 			NotesMd.LOGGER.debug("Failed to decode image {}: {}", path, e.getMessage());
 			return null;
 		}
-	}
-
-	private static NativeImage downscaleNativeImage(NativeImage src, int maxDim) {
-		int sw = src.getWidth();
-		int sh = src.getHeight();
-		if (sw <= maxDim && sh <= maxDim) {
-			return src;
-		}
-		double scale = Math.min((double) maxDim / sw, (double) maxDim / sh);
-		int dw = Math.max(1, (int) Math.round(sw * scale));
-		int dh = Math.max(1, (int) Math.round(sh * scale));
-
-		NativeImage dst = new NativeImage(dw, dh, false);
-		src.resizeSubRectTo(0, 0, sw, sh, dst);
-		src.close();
-		return dst;
 	}
 
 	private static NativeImage bufferedToNativeImage(BufferedImage src, int maxDim) {

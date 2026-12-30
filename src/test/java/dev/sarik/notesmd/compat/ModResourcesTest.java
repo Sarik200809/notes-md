@@ -133,7 +133,7 @@ class ModResourcesTest {
 				"notes_md.search", "notes_md.scope.all", "notes_md.scope.obsidian", "notes_md.scope.world",
 				"notes_md.source", "notes_md.newPlus", "notes_md.insertCoords", "notes_md.insertChunk",
 				"notes_md.insertBiome",
-				"notes_md.newFolder", "notes_md.renameFolder", "notes_md.deleteFolder",
+				"notes_md.newFolder", "notes_md.renameFolder",
 				"notes_md.moveToRoot", "notes_md.create", "notes_md.rename");
 		for (String key : required) {
 			assertTrue(english.has(key), "en_us.json is missing " + key);

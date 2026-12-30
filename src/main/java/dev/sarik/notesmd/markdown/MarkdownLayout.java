@@ -218,7 +218,7 @@ public final class MarkdownLayout {
 			return layoutPlainText(text, font, safeWidth, options, foldHash);
 		}
 
-		Builder b = new Builder(font, safeWidth, foldOverrides, options, doc.footnotes());
+		Builder b = new Builder(font, safeWidth, foldOverrides, options, doc.footnotes(), doc.foldCount());
 		if (options.currentNotePath() != null) {
 			b.visitedTransclusions.add(options.currentNotePath().toAbsolutePath().normalize());
 		}
@@ -289,7 +289,7 @@ public final class MarkdownLayout {
 		final BitSet foldOverrides;
 		final Options options;
 		final Path currentNoteDir;
-		final Map<String, String> footnotes;
+		Map<String, String> footnotes;
 		final Set<Path> visitedTransclusions = new HashSet<>();
 
 		final List<TextRow> textRows = new ArrayList<>();
@@ -304,10 +304,12 @@ public final class MarkdownLayout {
 		int maxContentWidth = 0;
 		int diagramIdSeq = 0;
 		int transclusionDepth = 0;
+		int foldIdBase = 0;
+		int nextEmbedFoldBase;
 
 		final MermaidDiagram.TextMeasurer mermaidMeasurer;
 
-		Builder(Font font, int rootWidth, BitSet foldOverrides, Options options, Map<String, String> footnotes) {
+		Builder(Font font, int rootWidth, BitSet foldOverrides, Options options, Map<String, String> footnotes, int hostFoldCount) {
 			this.font = font;
 			this.lh = font.lineHeight;
 			this.lineStep = lh + 2;
@@ -316,6 +318,7 @@ public final class MarkdownLayout {
 			this.options = options;
 			this.currentNoteDir = options.currentNotePath() != null ? options.currentNotePath().getParent() : null;
 			this.footnotes = footnotes != null ? footnotes : Map.of();
+			this.nextEmbedFoldBase = Math.max(0, hostFoldCount);
 			this.mermaidMeasurer = new MermaidDiagram.TextMeasurer() {
 				@Override
 				public int width(String text) {
@@ -357,6 +360,10 @@ public final class MarkdownLayout {
 				}
 			}
 			return text.substring(0, lo);
+		}
+
+		int effectiveFoldId(int foldId) {
+			return foldId < 0 ? -1 : foldIdBase + foldId;
 		}
 
 		boolean isCollapsed(int foldId, boolean defaultCollapsed) {
@@ -436,8 +443,9 @@ public final class MarkdownLayout {
 			if ("hidden".equals(mode) || fm.entries().isEmpty()) {
 				return;
 			}
+			int foldId = effectiveFoldId(fm.foldId());
 			boolean defaultCollapsed = !"expanded".equals(mode);
-			boolean collapsed = isCollapsed(fm.foldId(), defaultCollapsed);
+			boolean collapsed = isCollapsed(foldId, defaultCollapsed);
 
 			int startY = curY;
 			int pad = 5;
@@ -445,7 +453,7 @@ public final class MarkdownLayout {
 			Style headerStyle = Style.EMPTY.withColor(COLOR_MUTED).withBold(true);
 			int hw = styledWidth(headerText, headerStyle);
 			textRows.add(new TextRow(x + pad, curY + 3, hw, lh, FormattedCharSequence.forward(headerText, headerStyle), COLOR_MUTED));
-			hitRegions.add(new HitRegion(x, curY, availW, lh + 6, HitKind.FOLD_TOGGLE, null, null, false, fm.foldId(), '\0', null));
+			hitRegions.add(new HitRegion(x, curY, availW, lh + 6, HitKind.FOLD_TOGGLE, null, null, false, foldId, '\0', null));
 			curY += lh + 6;
 
 			if (!collapsed) {
@@ -588,8 +596,9 @@ public final class MarkdownLayout {
 		private void layoutCallout(MdBlock.Callout co, int x, int availW, int listDepth) {
 			recordBlockAnchor(co.blockId(), curY);
 			CalloutStyle cs = CALLOUT_STYLES.getOrDefault(co.canonicalType(), CALLOUT_STYLES.get("note"));
+			int foldId = effectiveFoldId(co.foldId());
 			boolean foldable = co.foldMode() != 0;
-			boolean collapsed = foldable && isCollapsed(co.foldId(), co.foldMode() < 0);
+			boolean collapsed = foldable && isCollapsed(foldId, co.foldMode() < 0);
 
 			int startY = curY;
 			int padX = 8;
@@ -607,7 +616,7 @@ public final class MarkdownLayout {
 
 			if (foldable) {
 				hitRegions.add(new HitRegion(x, startY, availW, Math.max(headerH, headerBottom - startY),
-						HitKind.FOLD_TOGGLE, null, null, false, co.foldId(), '\0', null));
+						HitKind.FOLD_TOGGLE, null, null, false, foldId, '\0', null));
 			}
 
 			if (!collapsed && !co.children().isEmpty()) {
@@ -626,7 +635,8 @@ public final class MarkdownLayout {
 		}
 
 		private void layoutDetails(MdBlock.Details det, int x, int availW, int listDepth) {
-			boolean collapsed = isCollapsed(det.foldId(), !det.openByDefault());
+			int foldId = effectiveFoldId(det.foldId());
+			boolean collapsed = isCollapsed(foldId, !det.openByDefault());
 			int startY = curY;
 			int padX = 6;
 			String prefix = collapsed ? "▸ " : "▾ ";
@@ -640,7 +650,7 @@ public final class MarkdownLayout {
 			int headerBottom = curY + 2;
 
 			hitRegions.add(new HitRegion(x, startY, availW, headerBottom - startY,
-					HitKind.FOLD_TOGGLE, null, null, false, det.foldId(), '\0', null));
+					HitKind.FOLD_TOGGLE, null, null, false, foldId, '\0', null));
 
 			if (!collapsed && !det.children().isEmpty()) {
 				curY = headerBottom + 2;
@@ -685,7 +695,7 @@ public final class MarkdownLayout {
 				Style markerStyle = Style.EMPTY.withColor(markerColor).withBold(item.isTask());
 				textRows.add(new TextRow(x, itemY, markerW, lh, FormattedCharSequence.forward(marker, markerStyle), markerColor));
 
-				if (item.isTask() && item.sourceLineIndex() >= 0) {
+				if (transclusionDepth == 0 && item.isTask() && item.sourceLineIndex() >= 0) {
 					hitRegions.add(new HitRegion(x - 1, itemY - 1, markerW + 2, lh + 2,
 							HitKind.TASK_TOGGLE, null, null, false, item.sourceLineIndex(), item.taskState(), tr("notes_md.md.toggleTask", "Toggle task")));
 				}
@@ -863,8 +873,9 @@ public final class MarkdownLayout {
 			if (notePath != null && transclusionDepth < MAX_TRANSCLUSION_DEPTH) {
 				Path norm = notePath.toAbsolutePath().normalize();
 				if (!visitedTransclusions.contains(norm) && Files.isRegularFile(norm)) {
-					layoutNoteTransclusion(emb, norm, x, availW);
-					return;
+					if (layoutNoteTransclusion(emb, norm, x, availW)) {
+						return;
+					}
 				}
 			}
 
@@ -893,7 +904,7 @@ public final class MarkdownLayout {
 			MdImages.ImageEntry entry = MdImages.INSTANCE.getOrRequest(imgPath);
 			int drawW;
 			int drawH;
-			if (entry != null && entry.state() == MdImages.State.READY && entry.width() > 0 && entry.height() > 0) {
+			if (entry != null && entry.width() > 0 && entry.height() > 0) {
 				int natW = entry.width();
 				int natH = entry.height();
 				if (emb.width() > 0 && emb.height() > 0) {
@@ -926,13 +937,13 @@ public final class MarkdownLayout {
 			curY += drawH + 4;
 		}
 
-		private void layoutNoteTransclusion(MdBlock.EmbedBlock emb, Path targetPath, int x, int availW) {
+		private boolean layoutNoteTransclusion(MdBlock.EmbedBlock emb, Path targetPath, int x, int availW) {
 			String text;
 			try {
 				FileTime modified = Files.getLastModifiedTime(targetPath);
 				long size = Files.size(targetPath);
 				if (size > MarkdownParser.MAX_PARSE_BYTES) {
-					return;
+					return false;
 				}
 				CachedEmbed cached = EMBED_CACHE.get(targetPath);
 				if (cached != null && cached.size() == size && cached.lastModified().equals(modified)) {
@@ -942,13 +953,13 @@ public final class MarkdownLayout {
 					cacheEmbed(targetPath, new CachedEmbed(modified, size, text));
 				}
 			} catch (IOException e) {
-				return;
+				return false;
 			}
 
 			ParsedDocument subDoc = MarkdownParser.parse(text);
 			List<MdBlock> subBlocks = filterTranscludedBlocks(subDoc.blocks(), emb.anchor(), emb.isBlockAnchor());
 			if (subBlocks.isEmpty()) {
-				return;
+				return true;
 			}
 
 			int startY = curY;
@@ -967,6 +978,11 @@ public final class MarkdownLayout {
 			}
 			curY += lineStep + 1;
 
+			int prevFoldBase = foldIdBase;
+			Map<String, String> prevFootnotes = footnotes;
+			foldIdBase = nextEmbedFoldBase;
+			nextEmbedFoldBase += Math.max(0, subDoc.foldCount());
+			footnotes = subDoc.footnotes() != null ? subDoc.footnotes() : Map.of();
 			visitedTransclusions.add(targetPath);
 			transclusionDepth++;
 			try {
@@ -974,6 +990,8 @@ public final class MarkdownLayout {
 			} finally {
 				transclusionDepth--;
 				visitedTransclusions.remove(targetPath);
+				foldIdBase = prevFoldBase;
+				footnotes = prevFootnotes;
 			}
 			curY += 4;
 
@@ -981,6 +999,7 @@ public final class MarkdownLayout {
 			decos.add(new Deco(x, startY, availW, boxH, 0x44000000, false));
 			decos.add(new Deco(x, startY, 2, boxH, COLOR_WIKILINK, false));
 			trackWidth(x + availW);
+			return true;
 		}
 
 		private List<MdBlock> filterTranscludedBlocks(List<MdBlock> blocks, String anchor, boolean isBlockAnchor) {

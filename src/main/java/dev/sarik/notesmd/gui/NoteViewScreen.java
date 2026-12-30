@@ -67,6 +67,10 @@ public class NoteViewScreen extends Screen {
 		return note;
 	}
 
+	Screen getParent() {
+		return parent;
+	}
+
 	@Override
 	protected void init() {
 		backButton = addButton("notes_md.back", this::goBack);
@@ -206,7 +210,9 @@ public class NoteViewScreen extends Screen {
 		}
 
 		remember(markdownView.scrollAmount());
-		note = Note.fromPath(resolved);
+		// The pinned note must stay one object, or the HUD would not follow changes made to it
+		Note pinned = NotesMd.pinnedNote;
+		note = pinned != null && resolved.equals(pinned.getDiskPath()) ? pinned : Note.fromPath(resolved);
 		changedOnDisk = false;
 		onNoteSwitched();
 		markdownView.setNote(note, true);
@@ -239,7 +245,10 @@ public class NoteViewScreen extends Screen {
 		Note doomed = note;
 		minecraft.gui.setScreen(new ConfirmDialogScreen(this, Component.literal(doomed.getTitle()),
 				ConfirmDialogScreen.deleteQuestion(doomed), () -> {
-					doomed.delete();
+					if (!doomed.delete()) {
+						NotesToast.saveFailed(doomed.getTitle());
+						return;
+					}
 					minecraft.gui.setScreen(parent);
 				}));
 	}
@@ -251,7 +260,8 @@ public class NoteViewScreen extends Screen {
 		} else {
 			note.ensureLoaded();
 			NotesMd.pinnedNote = note;
-			minecraft.gui.setScreen(null);
+			// Closing every screen would throw away what an editor underneath has not saved
+			minecraft.gui.setScreen(NoteEditScreen.hasUnsavedEditorInChain(parent) ? parent : null);
 		}
 	}
 

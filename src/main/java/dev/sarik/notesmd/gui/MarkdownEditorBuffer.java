@@ -2,8 +2,10 @@ package dev.sarik.notesmd.gui;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.LongSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -11,6 +13,11 @@ import java.util.regex.Pattern;
 public final class MarkdownEditorBuffer {
 
 	private static final int HISTORY_LIMIT = 200;
+	// Typing or erasing without a longer pause than this is undone in one step
+	private static final long MERGE_NANOS = 800_000_000L;
+	private static final byte TEXT_LINE = 0;
+	private static final byte FENCE_LINE = 1;
+	private static final byte CODE_LINE = 2;
 	private static final int WHITE = 0xFFFFFFFF;
 	private static final int MUTED = 0xFF7D8590;
 	private static final int LINK = 0xFF79C0FF;
@@ -28,12 +35,29 @@ public final class MarkdownEditorBuffer {
 	private static final Pattern UNFOLDED_PREFIX = Pattern.compile(
 			"^(#{1,6}\\s+|\\s*[-*+] \\[[ xX]\\] |\\s*[-*+] |\\s*\\d+\\. |\\s*>\\s*(?:\\[![\\w-]+\\][-+]?\\s*)?)");
 	private static final Pattern TABLE_RULE = Pattern.compile("^\\|?[\\s:|\\-]+\\|?$");
+	private static final Pattern FENCE = Pattern.compile("^\\s*(`{3,}|~{3,})(.*)$");
+	private static final Pattern QUOTE_MARKER = Pattern.compile("^(\\s*> )");
 
 	private String text;
 	private int caret;
 	private int anchor;
 	private final ArrayDeque<State> undo = new ArrayDeque<>();
 	private final ArrayDeque<State> redo = new ArrayDeque<>();
+
+	// Derived from text, rebuilt on first use after a change
+	private String[] cachedLines;
+	private int[] cachedLineStarts;
+	private byte[] cachedLineKinds;
+	private int[][] cachedTableRanges;
+
+	// The kind of the last edit, if the next one may be undone together with it
+	private EditKind lastEdit = EditKind.NONE;
+	private long lastEditNanos;
+	LongSupplier clock = System::nanoTime;
+
+	private enum EditKind {
+		NONE, TYPE, BACKSPACE
+	}
 
 	private record State(String text, int caret, int anchor) {
 	}
@@ -62,6 +86,7 @@ public final class MarkdownEditorBuffer {
 			boolean tableRow,
 			boolean tableHeader,
 			boolean tableSeparator,
+			boolean codeBlock,
 			List<StyledSegment> segments) {
 	}
 
@@ -74,11 +99,12 @@ public final class MarkdownEditorBuffer {
 	}
 
 	public void setText(String value) {
-		text = normalize(value);
-		caret = Math.min(caret, text.length());
+		assignText(normalize(value));
+		caret = snap(Math.min(caret, text.length()));
 		anchor = caret;
 		undo.clear();
 		redo.clear();
+		lastEdit = EditKind.NONE;
 	}
 
 	public int getLineCount() {
@@ -88,6 +114,11 @@ public final class MarkdownEditorBuffer {
 	public String getLine(int index) {
 		String[] ls = lines();
 		return index < 0 || index >= ls.length ? "" : ls[index];
+	}
+
+	/** Offset of the first character of a line, or the end of the text past the last line. */
+	public int getLineStartOffset(int line) {
+		return lineStart(line);
 	}
 
 	public int getCaretLine() {
@@ -125,15 +156,17 @@ public final class MarkdownEditorBuffer {
 	}
 
 	public void setCaretOffset(int offset, boolean extendSelection) {
-		caret = Math.max(0, Math.min(offset, text.length()));
+		caret = snap(Math.max(0, Math.min(offset, text.length())));
 		if (!extendSelection) {
 			anchor = caret;
 		}
+		lastEdit = EditKind.NONE;
 	}
 
 	public void selectAll() {
 		anchor = 0;
 		caret = text.length();
+		lastEdit = EditKind.NONE;
 	}
 
 	public void selectWordAt(int line, int col) {
@@ -157,6 +190,7 @@ public final class MarkdownEditorBuffer {
 		int start = lineStart(line);
 		anchor = start + a;
 		caret = start + b;
+		lastEdit = EditKind.NONE;
 	}
 
 	public boolean isLineUnfolded(int lineIndex) {
@@ -174,8 +208,9 @@ public final class MarkdownEditorBuffer {
 			if (lineIndex >= selStartLine && lineIndex <= selEndLine) {
 				return true;
 			}
-			for (int i = selStartLine; i <= selEndLine; i++) {
-				int[] range = tableRangeFor(i);
+			// A table sticking out of the selection holds its first or its last line
+			for (int end : new int[] { selStartLine, selEndLine }) {
+				int[] range = tableRangeFor(end);
 				if (range != null && lineIndex >= range[0] && lineIndex <= range[1]) {
 					return true;
 				}
@@ -185,7 +220,15 @@ public final class MarkdownEditorBuffer {
 	}
 
 	public void insertText(String value) {
-		replaceSelection(normalize(value));
+		String inserted = normalize(value);
+		boolean typed = inserted.codePointCount(0, inserted.length()) == 1 && !inserted.equals("\n");
+		// A space starts a new undo step
+		boolean merge = typed && !hasSelection() && !Character.isWhitespace(inserted.codePointAt(0))
+				&& canMerge(EditKind.TYPE);
+		replaceSelection(inserted, merge);
+		if (typed) {
+			mark(EditKind.TYPE);
+		}
 	}
 
 	public void insertNewlineSmart() {
@@ -198,11 +241,14 @@ public final class MarkdownEditorBuffer {
 		Matcher task = TASK.matcher(line);
 		Matcher bullet = BULLET.matcher(line);
 		Matcher ordered = ORDERED.matcher(line);
-		Matcher quote = Pattern.compile("^(\\s*> )").matcher(line);
+		Matcher quote = QUOTE_MARKER.matcher(line);
 
 		String continuation = null;
 		String marker = null;
-		if (task.find()) {
+		if (isCodeLine(li)) {
+			// A list marker inside a code block is just code
+			marker = null;
+		} else if (task.find()) {
 			marker = task.group();
 			continuation = task.group(1) + "- [ ] ";
 		} else if (bullet.find()) {
@@ -220,6 +266,12 @@ public final class MarkdownEditorBuffer {
 			continuation = marker;
 		}
 
+		// With the caret before or inside the marker, the line is only pushed down
+		if (marker != null && a - start < marker.length()) {
+			marker = null;
+			continuation = null;
+		}
+
 		if (marker != null && line.length() <= marker.length() && a == b) {
 			replace(start, start + line.length(), "", start, start);
 			return;
@@ -231,25 +283,36 @@ public final class MarkdownEditorBuffer {
 
 	public void backspace(boolean byWord) {
 		if (hasSelection()) {
-			replaceSelection("");
+			replaceSelection("", false);
 			return;
 		}
 		if (caret == 0) {
 			return;
 		}
-		int a = byWord ? previousWord(caret) : caret - 1;
-		replace(a, caret, "", a, a);
+		if (byWord) {
+			int a = previousWord(caret);
+			replace(a, caret, "", a, a);
+			return;
+		}
+		int removed = text.codePointBefore(caret);
+		int a = caret - Character.charCount(removed);
+		boolean merge = !Character.isWhitespace(removed) && canMerge(EditKind.BACKSPACE);
+		replace(a, caret, "", a, a, merge);
+		// Erasing does not run on past a line break
+		if (removed != '\n') {
+			mark(EditKind.BACKSPACE);
+		}
 	}
 
 	public void deleteForward(boolean byWord) {
 		if (hasSelection()) {
-			replaceSelection("");
+			replaceSelection("", false);
 			return;
 		}
 		if (caret >= text.length()) {
 			return;
 		}
-		int b = byWord ? nextWord(caret) : caret + 1;
+		int b = byWord ? nextWord(caret) : caret + Character.charCount(text.codePointAt(caret));
 		replace(caret, b, "", caret, caret);
 	}
 
@@ -259,9 +322,14 @@ public final class MarkdownEditorBuffer {
 			setCaretOffset(p, false);
 			return;
 		}
-		int p = byWord
-				? (delta < 0 ? previousWord(caret) : nextWord(caret))
-				: Math.max(0, Math.min(text.length(), caret + Integer.signum(delta)));
+		int p = caret;
+		if (byWord) {
+			p = delta < 0 ? previousWord(caret) : nextWord(caret);
+		} else if (delta < 0 && caret > 0) {
+			p = text.offsetByCodePoints(caret, -1);
+		} else if (delta > 0 && caret < text.length()) {
+			p = text.offsetByCodePoints(caret, 1);
+		}
 		setCaretOffset(p, extendSelection);
 	}
 
@@ -358,7 +426,7 @@ public final class MarkdownEditorBuffer {
 			return;
 		}
 		int dLen = delimiter.length();
-		if (a >= dLen && text.startsWith(delimiter, a - dLen) && text.startsWith(delimiter, b)) {
+		if (isWrapped(a, b, delimiter)) {
 			int left = a - dLen;
 			int right = b + dLen;
 			String inner = text.substring(a, b);
@@ -367,6 +435,27 @@ public final class MarkdownEditorBuffer {
 			String inner = text.substring(a, b);
 			replace(a, b, delimiter + inner + delimiter, b + dLen, a + dLen);
 		}
+	}
+
+	/** Whether the markers around a to b already include this one. */
+	private boolean isWrapped(int a, int b, String delimiter) {
+		int dLen = delimiter.length();
+		if (a < dLen || !text.startsWith(delimiter, a - dLen) || !text.startsWith(delimiter, b)) {
+			return false;
+		}
+		if (!delimiter.equals("*")) {
+			return true;
+		}
+		// Two stars are bold, not italic: only one or three of them hold an italic marker
+		int before = 0;
+		while (a - before > 0 && text.charAt(a - before - 1) == '*') {
+			before++;
+		}
+		int after = 0;
+		while (b + after < text.length() && text.charAt(b + after) == '*') {
+			after++;
+		}
+		return before % 2 == 1 && after % 2 == 1;
 	}
 
 	public void toggleTaskPrefix() {
@@ -410,7 +499,7 @@ public final class MarkdownEditorBuffer {
 		int p = lineStart(lineIndex) + m.start(3);
 		push();
 		char c = text.charAt(p);
-		text = text.substring(0, p) + (c == ' ' ? 'x' : ' ') + text.substring(p + 1);
+		assignText(text.substring(0, p) + (c == ' ' ? 'x' : ' ') + text.substring(p + 1));
 		return true;
 	}
 
@@ -420,6 +509,7 @@ public final class MarkdownEditorBuffer {
 		}
 		pushTo(redo, snapshot());
 		restore(undo.removeLast());
+		lastEdit = EditKind.NONE;
 		return true;
 	}
 
@@ -429,6 +519,7 @@ public final class MarkdownEditorBuffer {
 		}
 		pushTo(undo, snapshot());
 		restore(redo.removeLast());
+		lastEdit = EditKind.NONE;
 		return true;
 	}
 
@@ -443,6 +534,14 @@ public final class MarkdownEditorBuffer {
 	public VisualLineInfo describeLine(int lineIndex, boolean sourceMode) {
 		String line = getLine(lineIndex);
 		boolean unfold = sourceMode || isLineUnfolded(lineIndex);
+		if (isCodeLine(lineIndex)) {
+			// Nothing inside a code block is Markdown
+			boolean fence = cachedLineKinds[lineIndex] == FENCE_LINE;
+			List<StyledSegment> code = new ArrayList<>(1);
+			addSegment(code, line, false, false, false, true, false, fence, fence ? MUTED : CODE, null);
+			return new VisualLineInfo(lineIndex, unfold, false, 0, false, false, false, false, false, false, false,
+					true, List.copyOf(code));
+		}
 		boolean heading = false;
 		boolean divider = false;
 		boolean callout = false;
@@ -477,7 +576,8 @@ public final class MarkdownEditorBuffer {
 		}
 
 		if (divider && !unfold) {
-			return new VisualLineInfo(lineIndex, false, false, 0, true, false, false, false, false, false, false, List.of());
+			return new VisualLineInfo(lineIndex, false, false, 0, true, false, false, false, false, false, false, false,
+					List.of());
 		}
 
 		List<StyledSegment> out = new ArrayList<>();
@@ -516,7 +616,7 @@ public final class MarkdownEditorBuffer {
 
 		parseInline(body, out, unfold, heading && !unfold);
 		return new VisualLineInfo(lineIndex, unfold, heading, level, divider, callout, checkbox, checked,
-				tableRow, tableHeader, tableSeparator, List.copyOf(out));
+				tableRow, tableHeader, tableSeparator, false, List.copyOf(out));
 	}
 
 	private static void parseInline(String s, List<StyledSegment> out, boolean revealMarkers, boolean headingBold) {
@@ -559,6 +659,24 @@ public final class MarkdownEditorBuffer {
 						addSegment(out, inner, headingBold, false, false, true, false, false, CODE, null);
 					}
 					i = close + 1;
+					continue;
+				}
+			}
+
+			// Bold italic ***text***
+			if (s.startsWith("***", i)) {
+				int close = s.indexOf("***", i + 3);
+				if (close > i + 3) {
+					flushPlain(plain, out, headingBold);
+					String inner = s.substring(i + 3, close);
+					if (revealMarkers) {
+						addSegment(out, "***", false, false, false, false, false, true, MUTED, null);
+						addSegment(out, inner, true, true, false, false, false, false, WHITE, null);
+						addSegment(out, "***", false, false, false, false, false, true, MUTED, null);
+					} else {
+						addSegment(out, inner, true, true, false, false, false, false, WHITE, null);
+					}
+					i = close + 3;
 					continue;
 				}
 			}
@@ -659,47 +777,88 @@ public final class MarkdownEditorBuffer {
 		}
 	}
 
-	private static boolean isWordChar(char c) {
+	private static boolean isWordChar(int c) {
 		return Character.isLetterOrDigit(c) || c == '_' || c == '\'' || c == '-';
 	}
 
-	private int previousWord(int p) {
-		while (p > 0 && Character.isWhitespace(text.charAt(p - 1))) {
-			p--;
+	/** Spaces, words and punctuation: moving by word steps over one run of them. */
+	private static int charClass(int c) {
+		if (Character.isWhitespace(c)) {
+			return 0;
 		}
-		while (p > 0 && isWordChar(text.charAt(p - 1))) {
-			p--;
+		return isWordChar(c) ? 1 : 2;
+	}
+
+	private int previousWord(int p) {
+		while (p > 0 && Character.isWhitespace(text.codePointBefore(p))) {
+			p -= Character.charCount(text.codePointBefore(p));
+		}
+		if (p > 0) {
+			int run = charClass(text.codePointBefore(p));
+			while (p > 0 && charClass(text.codePointBefore(p)) == run) {
+				p -= Character.charCount(text.codePointBefore(p));
+			}
 		}
 		return p;
 	}
 
 	private int nextWord(int p) {
-		while (p < text.length() && Character.isWhitespace(text.charAt(p))) {
-			p++;
+		while (p < text.length() && Character.isWhitespace(text.codePointAt(p))) {
+			p += Character.charCount(text.codePointAt(p));
 		}
-		while (p < text.length() && isWordChar(text.charAt(p))) {
-			p++;
+		if (p < text.length()) {
+			int run = charClass(text.codePointAt(p));
+			while (p < text.length() && charClass(text.codePointAt(p)) == run) {
+				p += Character.charCount(text.codePointAt(p));
+			}
 		}
 		return p;
 	}
 
-	private void replaceSelection(String replacement) {
+	/** Keeps an offset from landing between the two halves of an emoji. */
+	private int snap(int offset) {
+		boolean inside = offset > 0 && offset < text.length() && Character.isLowSurrogate(text.charAt(offset))
+				&& Character.isHighSurrogate(text.charAt(offset - 1));
+		return inside ? offset - 1 : offset;
+	}
+
+	private void replaceSelection(String replacement, boolean merge) {
 		int start = getSelectionStartOffset();
 		int end = getSelectionEndOffset();
 		int nextCaret = start + replacement.length();
-		replace(start, end, replacement, nextCaret, nextCaret);
+		replace(start, end, replacement, nextCaret, nextCaret, merge);
 	}
 
 	private void replace(int a, int b, String replacement, int nextCaret, int nextAnchor) {
-		push();
-		text = text.substring(0, a) + replacement + text.substring(b);
+		replace(a, b, replacement, nextCaret, nextAnchor, false);
+	}
+
+	/** @param merge undo this together with the edit before it */
+	private void replace(int a, int b, String replacement, int nextCaret, int nextAnchor, boolean merge) {
+		if (merge) {
+			redo.clear();
+			lastEdit = EditKind.NONE;
+		} else {
+			push();
+		}
+		assignText(text.substring(0, a) + replacement + text.substring(b));
 		caret = Math.max(0, Math.min(nextCaret, text.length()));
 		anchor = Math.max(0, Math.min(nextAnchor, text.length()));
+	}
+
+	private boolean canMerge(EditKind kind) {
+		return lastEdit == kind && !undo.isEmpty() && clock.getAsLong() - lastEditNanos <= MERGE_NANOS;
+	}
+
+	private void mark(EditKind kind) {
+		lastEdit = kind;
+		lastEditNanos = clock.getAsLong();
 	}
 
 	private void push() {
 		pushTo(undo, snapshot());
 		redo.clear();
+		lastEdit = EditKind.NONE;
 	}
 
 	private static void pushTo(ArrayDeque<State> stack, State state) {
@@ -714,55 +873,91 @@ public final class MarkdownEditorBuffer {
 	}
 
 	private void restore(State state) {
-		text = state.text;
+		assignText(state.text);
 		caret = state.caret;
 		anchor = state.anchor;
 	}
 
+	private void assignText(String value) {
+		text = value;
+		cachedLines = null;
+		cachedLineStarts = null;
+		cachedLineKinds = null;
+		cachedTableRanges = null;
+	}
+
 	private String[] lines() {
-		return text.split("\n", -1);
+		if (cachedLines == null) {
+			buildLineCache();
+		}
+		return cachedLines;
+	}
+
+	private void buildLineCache() {
+		String[] ls = text.split("\n", -1);
+		int[] starts = new int[ls.length];
+		byte[] kinds = new byte[ls.length];
+		int[][] tables = new int[ls.length][];
+		int offset = 0;
+		// The fence that opened the code block around a line, or null outside one
+		String fence = null;
+		for (int i = 0; i < ls.length; i++) {
+			starts[i] = offset;
+			offset += ls[i].length() + 1;
+			Matcher m = FENCE.matcher(ls[i]);
+			boolean marked = m.matches();
+			if (fence == null) {
+				// Backticks after the opening ones make it inline code
+				if (marked && (m.group(1).charAt(0) != '`' || m.group(2).indexOf('`') < 0)) {
+					fence = m.group(1);
+					kinds[i] = FENCE_LINE;
+				}
+			} else if (marked && m.group(1).startsWith(fence) && m.group(2).isBlank()) {
+				fence = null;
+				kinds[i] = FENCE_LINE;
+			} else {
+				kinds[i] = CODE_LINE;
+			}
+		}
+		for (int a = 0; a < ls.length; a++) {
+			if (kinds[a] != TEXT_LINE || !isTable(ls[a])) {
+				continue;
+			}
+			int z = a;
+			while (z + 1 < ls.length && kinds[z + 1] == TEXT_LINE && isTable(ls[z + 1])) {
+				z++;
+			}
+			if (z > a) {
+				Arrays.fill(tables, a, z + 1, new int[] { a, z });
+			}
+			a = z;
+		}
+		cachedLines = ls;
+		cachedLineStarts = starts;
+		cachedLineKinds = kinds;
+		cachedTableRanges = tables;
+	}
+
+	private boolean isCodeLine(int line) {
+		int count = lines().length;
+		return line >= 0 && line < count && cachedLineKinds[line] != TEXT_LINE;
 	}
 
 	private int lineAt(int offset) {
-		int line = 0;
-		int limit = Math.min(offset, text.length());
-		for (int i = 0; i < limit; i++) {
-			if (text.charAt(i) == '\n') {
-				line++;
-			}
-		}
-		return line;
+		lines();
+		int found = Arrays.binarySearch(cachedLineStarts, Math.min(offset, text.length()));
+		return found >= 0 ? found : -found - 2;
 	}
 
 	private int lineStart(int line) {
-		int pos = 0;
-		for (int i = 0; i < line && pos < text.length(); i++) {
-			int nl = text.indexOf('\n', pos);
-			if (nl < 0) {
-				return text.length();
-			}
-			pos = nl + 1;
+		if (line <= 0) {
+			return 0;
 		}
-		return pos;
+		return line < lines().length ? cachedLineStarts[line] : text.length();
 	}
 
 	private int[] tableRangeFor(int line) {
-		if (line < 0) {
-			return null;
-		}
-		String[] ls = lines();
-		if (line >= ls.length || !isTable(ls[line])) {
-			return null;
-		}
-		int a = line;
-		int z = line;
-		while (a > 0 && isTable(ls[a - 1])) {
-			a--;
-		}
-		while (z + 1 < ls.length && isTable(ls[z + 1])) {
-			z++;
-		}
-		return z - a >= 1 ? new int[] { a, z } : null;
+		return line >= 0 && line < lines().length ? cachedTableRanges[line] : null;
 	}
 
 	private static boolean isTable(String s) {

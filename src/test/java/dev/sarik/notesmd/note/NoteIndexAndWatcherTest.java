@@ -179,11 +179,44 @@ class NoteIndexAndWatcherTest {
 			Path newFolder = attachments.resolve("2027/Minecraft");
 			Files.createDirectories(newFolder);
 			Thread.sleep(500); // give the watcher time to register the new folder
+			watcher.drainSettled(); // flush directory-creation events before testing the image write
 
 			Files.write(newFolder.resolve("map.png"), new byte[] { 1, 2, 3 });
 			List<NotesWatcher.FileChange> batch = waitForSettled(watcher, 3000);
 			assertTrue(batch.stream().anyMatch(c -> c.path().getFileName().toString().equals("map.png")),
 					"an image added to a folder created after startup should be reported, got " + batch);
+		} finally {
+			watcher.stop();
+		}
+	}
+
+	/** When vaultSubfolder scopes notes to one subfolder, attachmentsRoot must report images only, never private notes. */
+	@Test
+	void attachmentsOutsideSubfolderIgnoreNotesButReportImages(@TempDir Path tmp) throws Exception {
+		Path vault = tmp.resolve("vault");
+		Path subfolder = vault.resolve("Minecraft");
+		Path attachments = vault.resolve("5.Attachments");
+		Path configDir = tmp.resolve("config");
+		Path configFile = configDir.resolve("notes_md.json");
+		Files.createDirectories(vault.resolve(".obsidian"));
+		Files.createDirectories(subfolder);
+		Files.createDirectories(attachments);
+		Files.createDirectories(configDir);
+		Files.writeString(configFile, "{}", StandardCharsets.UTF_8);
+
+		NotesWatcher watcher = new NotesWatcher(100L, msg -> {});
+		watcher.start();
+		try {
+			watcher.updateRoots(subfolder, true, null, attachments, configFile);
+
+			Files.writeString(attachments.resolve("PrivateDiary.md"), "secret", StandardCharsets.UTF_8);
+			Files.write(attachments.resolve("diagram.png"), new byte[] { 1, 2, 3 });
+			List<NotesWatcher.FileChange> batch = waitForSettled(watcher, 3000);
+
+			assertTrue(batch.stream().anyMatch(c -> c.path().getFileName().toString().equals("diagram.png")),
+					"image inside attachmentsRoot should be reported, got " + batch);
+			assertTrue(batch.stream().noneMatch(c -> c.path().getFileName().toString().equals("PrivateDiary.md")),
+					"markdown note outside vaultSubfolder must not leak from attachmentsRoot, got " + batch);
 		} finally {
 			watcher.stop();
 		}

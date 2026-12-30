@@ -1,9 +1,14 @@
 package dev.sarik.notesmd.gui;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 
 import dev.sarik.notesmd.NotesMd;
 import dev.sarik.notesmd.markdown.MdImages;
@@ -11,12 +16,14 @@ import dev.sarik.notesmd.note.Note;
 import dev.sarik.notesmd.note.NoteIndex;
 import dev.sarik.notesmd.note.NoteScope;
 import dev.sarik.notesmd.util.NotesToast;
+import dev.sarik.notesmd.util.TextFiles;
 import dev.sarik.notesmd.util.WorldTextUtils;
 
 import com.mojang.blaze3d.platform.InputConstants;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Tooltip;
+import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
@@ -38,6 +45,20 @@ public class NoteEditScreen extends Screen {
 	private static final int PATH_MIN_WIDTH = 110;
 	private static final int FOLDER_NAME_WIDTH = 115;
 	private static final int DISK_CHECK_TICKS = 20;
+
+	// Text that was not saved when its editor was closed from outside, such as by dying or
+	// disconnecting. Kept until the game closes.
+	private static final Map<String, RecoveryDraft> recoveryDrafts = new HashMap<>();
+
+	/** @param loadedRawText the file's text that the draft was written over */
+	private record RecoveryDraft(NoteEditScreen owner, String title, String body, NoteScope scope, String folder,
+			String loadedRawText) {
+	}
+
+	/** What a file looked like when the player chose to keep their own text over it. */
+	private record DiskState(long modified, long size) {
+		private static final DiskState GONE = new DiskState(-1L, -1L);
+	}
 
 	private final Screen parent;
 	private final Note note;
@@ -62,7 +83,16 @@ public class NoteEditScreen extends Screen {
 
 	private boolean conflict;
 	private boolean keptMine;
+	// The version of the file that Keep mine accepted; only valid while keptMine
+	private DiskState acceptedState;
+	private String acceptedRawText;
 	private boolean sourceMode;
+
+	// Set once the text is saved or given up on, so that there is nothing to recover
+	private boolean closedCleanly;
+	private RecoveryDraft pendingRecovery;
+	private boolean initialFocusSet;
+	private boolean titleHadFocus;
 
 	private NoteTitleBox titleBox;
 	private FlatButton folderButton;
@@ -107,6 +137,46 @@ public class NoteEditScreen extends Screen {
 		}
 		newNote = this.note.getDiskPath() == null;
 		loadDrafts();
+		pendingRecovery = takeRecoveryDraft();
+	}
+
+	/** New notes are told apart by the file they would become. */
+	private String recoveryKey() {
+		return newNote ? "__new__:" + note.getSaveFile().getAbsolutePath() : note.getDiskPath().toString();
+	}
+
+	private RecoveryDraft takeRecoveryDraft() {
+		String key = recoveryKey();
+		RecoveryDraft draft = recoveryDrafts.get(key);
+		// An editor still underneath this one keeps its own text
+		for (Screen screen = parent; draft != null && screen != null; screen = parentOf(screen)) {
+			if (screen == draft.owner()) {
+				return null;
+			}
+		}
+		recoveryDrafts.remove(key);
+		return draft;
+	}
+
+	private void forgetRecoveryDraft() {
+		recoveryDrafts.values().removeIf(draft -> draft.owner() == this);
+	}
+
+	private static Screen parentOf(Screen screen) {
+		if (screen instanceof NoteEditScreen edit) {
+			return edit.parent;
+		}
+		return screen instanceof NoteViewScreen view ? view.getParent() : null;
+	}
+
+	/** True if this screen or one underneath it is an editor with text that is not saved. */
+	static boolean hasUnsavedEditorInChain(Screen screen) {
+		for (; screen != null; screen = parentOf(screen)) {
+			if (screen instanceof NoteEditScreen edit && edit.hasUnsavedEdits()) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	public static NoteEditScreen forUnsavedNote(Screen parent, Note note) {
@@ -130,8 +200,8 @@ public class NoteEditScreen extends Screen {
 
 	/** The file changed while it was open here. The typed text is only replaced if the player asks. */
 	public void markExternalConflict() {
-		// The watcher can also report a write that this screen already loaded
-		if (newNote || (!note.isChangedOnDisk() && loadedRawText.equals(note.getRawText()))) {
+		// The watcher can also report a write that this screen already loaded or was told to overwrite
+		if (newNote || !changedUnderneath()) {
 			return;
 		}
 		keptMine = false;
@@ -141,20 +211,68 @@ public class NoteEditScreen extends Screen {
 		}
 	}
 
+	/** True if the file holds something that saving would overwrite without the player knowing. */
+	private boolean changedUnderneath() {
+		if (!keptMine) {
+			return note.isChangedOnDisk() || !loadedRawText.equals(note.getRawText());
+		}
+		DiskState now = diskState();
+		if (now.equals(acceptedState)) {
+			return false;
+		}
+		// Written again, but possibly with the same text
+		if (!Objects.equals(acceptedRawText, readDisk())) {
+			return true;
+		}
+		acceptedState = now;
+		return false;
+	}
+
+	private DiskState diskState() {
+		Path path = note.getDiskPath();
+		if (path == null || !Files.isRegularFile(path)) {
+			return DiskState.GONE;
+		}
+		try {
+			return new DiskState(Files.getLastModifiedTime(path).toMillis(), Files.size(path));
+		} catch (IOException e) {
+			return DiskState.GONE;
+		}
+	}
+
+	/** The file's text, or null if there is none to read. */
+	private String readDisk() {
+		Path path = note.getDiskPath();
+		if (path == null || !Files.isRegularFile(path)) {
+			return null;
+		}
+		try {
+			return TextFiles.read(path);
+		} catch (IOException e) {
+			return null;
+		}
+	}
+
 	// Layout
 
 	@Override
 	protected void init() {
+		// Back on top, so this screen holds its own text again
+		closedCleanly = false;
+		forgetRecoveryDraft();
+
 		// The title and the text come first: they are the first two children of this screen
 		titleBox = addRenderableWidget(new NoteTitleBox(font, MARGIN, TOP_Y, width - MARGIN * 2, TOP_HEIGHT, title));
 
-		boolean newEditor = editor == null || editor.getWidth() != width - MARGIN * 2;
-		if (newEditor) {
+		if (editor == null) {
 			editor = new MarkdownEditor(minecraft, font, MARGIN, BODY_Y, width - MARGIN * 2, Math.max(40, height - BODY_Y - 10));
 			editor.setValue(draftBody);
 			editor.setSourceMode(sourceMode);
 			editor.setValueListener(text -> draftBody = text);
 			editor.setWikiLinkClickHandler(this::handleWikiLink);
+		} else {
+			// The same editor, so that the cursor, scroll position and undo history survive a resize
+			editor.setWidth(width - MARGIN * 2);
 		}
 		addRenderableWidget(editor);
 
@@ -185,11 +303,6 @@ public class NoteEditScreen extends Screen {
 		folderButton.setTakesFocus(false);
 		folderMenu = null;
 
-		updateScopeButton();
-		updateSourceButton();
-		updateFolderButton();
-		layoutWidgets();
-
 		titleBox.setValue(draftTitle);
 		// The boxes may adjust what they are given, so compare against what they show
 		draftTitle = titleBox.getValue();
@@ -200,7 +313,16 @@ public class NoteEditScreen extends Screen {
 			baseBody = draftBody;
 			baseScope = draftScope;
 			baseFolder = draftFolder;
+			// After the base values, so that what is recovered counts as unsaved
+			if (pendingRecovery != null) {
+				restore(pendingRecovery);
+				pendingRecovery = null;
+			}
 		}
+		updateScopeButton();
+		updateSourceButton();
+		updateFolderButton();
+		layoutWidgets();
 		titleBox.setResponder(text -> {
 			draftTitle = text;
 			updateSaveAs();
@@ -208,14 +330,38 @@ public class NoteEditScreen extends Screen {
 		updateSaveAs();
 		updateInsertButtons();
 		// The file may have changed while another screen was on top
-		if (!keptMine) {
-			markExternalConflict();
+		markExternalConflict();
+	}
+
+	private void restore(RecoveryDraft draft) {
+		titleBox.setValue(draft.title());
+		draftTitle = titleBox.getValue();
+		editor.setValue(draft.body());
+		draftBody = editor.getValue();
+		draftScope = draft.scope();
+		scopeFolder = defaultFolder();
+		draftFolder = draft.folder();
+		folderChosen = !draftFolder.equals(scopeFolder);
+		// The file moved on since the text was written: ask before overwriting it
+		conflict = !newNote && !draft.loadedRawText().equals(loadedRawText);
+	}
+
+	/** Runs again after every rebuild, where it gives the focus back to what had it. */
+	@Override
+	protected void setInitialFocus() {
+		if (!initialFocusSet) {
+			initialFocusSet = true;
+			titleHadFocus = newNote;
 		}
+		setFocused(titleHadFocus ? titleBox : editor);
 	}
 
 	@Override
-	protected void setInitialFocus() {
-		setFocused(newNote ? titleBox : editor);
+	public void setFocused(GuiEventListener focused) {
+		super.setFocused(focused);
+		if (focused != null && (focused == titleBox || focused == editor)) {
+			titleHadFocus = focused == titleBox;
+		}
 	}
 
 	private FlatButton addButton(Component label, Runnable action) {
@@ -304,7 +450,7 @@ public class NoteEditScreen extends Screen {
 	public void tick() {
 		updateInsertButtons();
 		// Also works with live updates off
-		if (++ticks % DISK_CHECK_TICKS == 0 && !keptMine && !conflict) {
+		if (++ticks % DISK_CHECK_TICKS == 0 && !conflict) {
 			markExternalConflict();
 		}
 	}
@@ -456,16 +602,31 @@ public class NoteEditScreen extends Screen {
 		Path currentDir = note.getCanonicalPath() != null ? note.getCanonicalPath().getParent() : null;
 		Path resolved = NoteIndex.INSTANCE.resolveNote(target, currentDir);
 		// Either way this editor stays underneath with its unsaved text
-		minecraft.gui.setScreen(resolved == null
-				? forUnsavedNote(this, Note.forMissingLink(target, note))
-				: new NoteViewScreen(this, Note.fromPath(resolved)));
+		if (resolved == null) {
+			minecraft.gui.setScreen(forUnsavedNote(this, Note.forMissingLink(target, note)));
+			return;
+		}
+		// The pinned note must stay one object, or the HUD would not follow changes made to it
+		Note pinned = NotesMd.pinnedNote;
+		Note linked = pinned != null && resolved.equals(pinned.getDiskPath()) ? pinned : Note.fromPath(resolved);
+		minecraft.gui.setScreen(new NoteViewScreen(this, linked));
 	}
 
 	private void reload() {
+		// With the file gone there is nothing to replace the typed text with
+		if (note.getDiskPath() == null || !Files.isRegularFile(note.getDiskPath())) {
+			NotesToast.readFailed(note.getTitle());
+			return;
+		}
 		note.revertToDiskFile();
 		note.reloadFromDisk();
+		if (note.isLoadFailed()) {
+			NotesToast.readFailed(note.getTitle());
+			return;
+		}
 		conflict = false;
 		keptMine = false;
+		forgetRecoveryDraft();
 		loadDrafts();
 		editor = null;
 		rebuildWidgets();
@@ -474,6 +635,8 @@ public class NoteEditScreen extends Screen {
 	private void keepMine() {
 		conflict = false;
 		keptMine = true;
+		acceptedState = diskState();
+		acceptedRawText = readDisk();
 		layoutWidgets();
 		setFocused(editor);
 	}
@@ -528,8 +691,9 @@ public class NoteEditScreen extends Screen {
 			return;
 		}
 		// Also catches changes made while live updates are off
-		if (!newNote && !keptMine && note.isChangedOnDisk()) {
+		if (!newNote && (conflict || changedUnderneath())) {
 			conflict = true;
+			keptMine = false;
 			layoutWidgets();
 			return;
 		}
@@ -542,6 +706,8 @@ public class NoteEditScreen extends Screen {
 			NotesToast.saveFailed(note.getSaveFile().getName());
 			return;
 		}
+		closedCleanly = true;
+		forgetRecoveryDraft();
 		if (pinned) {
 			NotesMd.pinnedNote = note;
 		}
@@ -556,9 +722,9 @@ public class NoteEditScreen extends Screen {
 		}
 	}
 
-	private boolean hasUnsavedEdits() {
-		return !draftTitle.equals(baseTitle) || !draftBody.equals(baseBody) || draftScope != baseScope
-				|| !draftFolder.equals(baseFolder);
+	boolean hasUnsavedEdits() {
+		return baseCaptured && (!draftTitle.equals(baseTitle) || !draftBody.equals(baseBody) || draftScope != baseScope
+				|| !draftFolder.equals(baseFolder));
 	}
 
 	@Override
@@ -615,12 +781,22 @@ public class NoteEditScreen extends Screen {
 			return;
 		}
 		minecraft.gui.setScreen(new ConfirmDialogScreen(this, Component.literal(draftTitle),
-				Component.translatable("notes_md.confirmDiscard"), () -> minecraft.gui.setScreen(parent)));
+				Component.translatable("notes_md.confirmDiscard"), () -> {
+					closedCleanly = true;
+					forgetRecoveryDraft();
+					minecraft.gui.setScreen(parent);
+				}));
 	}
 
 	@Override
 	public void removed() {
 		super.removed();
+		// Also when a dialog or a linked note opens on top: the player can die while it is up.
+		// Coming back here drops the copy again.
+		if (!closedCleanly && hasUnsavedEdits()) {
+			recoveryDrafts.put(recoveryKey(),
+					new RecoveryDraft(this, draftTitle, draftBody, draftScope, draftFolder, loadedRawText));
+		}
 		MdImages.INSTANCE.clearOnImageLoadedCallback();
 	}
 

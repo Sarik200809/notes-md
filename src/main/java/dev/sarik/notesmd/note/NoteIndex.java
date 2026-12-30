@@ -42,11 +42,11 @@ public class NoteIndex {
 
 	private final Map<String, List<Path>> notesByBase = new HashMap<>();
 	private final Map<String, List<Path>> notesByRelNoExt = new HashMap<>();
-	private final Map<String, Path> notesByRelWithExt = new HashMap<>();
+	private final Map<String, List<Path>> notesByRelWithExt = new HashMap<>();
 
 	private final Map<String, List<Path>> imagesByName = new HashMap<>();
 	private final Map<String, List<Path>> imagesByBase = new HashMap<>();
-	private final Map<String, Path> imagesByRel = new HashMap<>();
+	private final Map<String, List<Path>> imagesByRel = new HashMap<>();
 
 	private final Map<Path, Path> rootByPath = new HashMap<>();
 	private final Set<Path> knownRoots = new HashSet<>();
@@ -70,14 +70,18 @@ public class NoteIndex {
 		for (Map.Entry<String, List<Path>> e : other.notesByRelNoExt.entrySet()) {
 			notesByRelNoExt.put(e.getKey(), new ArrayList<>(e.getValue()));
 		}
-		notesByRelWithExt.putAll(other.notesByRelWithExt);
+		for (Map.Entry<String, List<Path>> e : other.notesByRelWithExt.entrySet()) {
+			notesByRelWithExt.put(e.getKey(), new ArrayList<>(e.getValue()));
+		}
 		for (Map.Entry<String, List<Path>> e : other.imagesByName.entrySet()) {
 			imagesByName.put(e.getKey(), new ArrayList<>(e.getValue()));
 		}
 		for (Map.Entry<String, List<Path>> e : other.imagesByBase.entrySet()) {
 			imagesByBase.put(e.getKey(), new ArrayList<>(e.getValue()));
 		}
-		imagesByRel.putAll(other.imagesByRel);
+		for (Map.Entry<String, List<Path>> e : other.imagesByRel.entrySet()) {
+			imagesByRel.put(e.getKey(), new ArrayList<>(e.getValue()));
+		}
 		rootByPath.putAll(other.rootByPath);
 		knownRoots.addAll(other.knownRoots);
 	}
@@ -113,7 +117,7 @@ public class NoteIndex {
 			addSorted(notesByBase, lowerBase, norm, SHORTEST_PATH);
 			if (rel != null) {
 				String lowerRel = rel.toLowerCase(Locale.ROOT);
-				notesByRelWithExt.put(lowerRel, norm);
+				addSorted(notesByRelWithExt, lowerRel, norm, SHORTEST_PATH);
 				addSorted(notesByRelNoExt, stripExtension(lowerRel), norm, EXTENSION_PRIORITY);
 			}
 			if (normRoot != null) {
@@ -123,7 +127,7 @@ public class NoteIndex {
 			addSorted(imagesByName, lowerName, norm, SHORTEST_PATH);
 			addSorted(imagesByBase, lowerBase, norm, SHORTEST_PATH);
 			if (rel != null) {
-				imagesByRel.put(rel.toLowerCase(Locale.ROOT), norm);
+				addSorted(imagesByRel, rel.toLowerCase(Locale.ROOT), norm, SHORTEST_PATH);
 			}
 			if (normRoot != null) {
 				rootByPath.put(norm, normRoot);
@@ -145,20 +149,52 @@ public class NoteIndex {
 		String lowerName = fileName.toLowerCase(Locale.ROOT);
 		String lowerBase = baseName(fileName).toLowerCase(Locale.ROOT);
 		Path root = rootByPath.remove(norm);
+		Path canon = StoragePaths.canonicalize(norm);
+		if (root == null && canon != null && !canon.equals(norm)) {
+			root = rootByPath.remove(canon);
+		}
 		String rel = relativeUnixPath(norm, root);
+		if (rel == null && root != null) {
+			rel = relativeUnixPath(canon, StoragePaths.canonicalize(root));
+		}
+		if (rel == null && root == null && canon != null) {
+			for (Path knownRoot : knownRoots) {
+				rel = relativeUnixPath(canon, knownRoot);
+				if (rel != null) {
+					break;
+				}
+			}
+		}
 
 		if (NOTE_EXTS.contains(ext)) {
 			removeFromList(notesByBase, lowerBase, norm);
+			if (canon != null && !canon.equals(norm)) {
+				removeFromList(notesByBase, lowerBase, canon);
+			}
 			if (rel != null) {
 				String lowerRel = rel.toLowerCase(Locale.ROOT);
-				notesByRelWithExt.remove(lowerRel, norm);
+				removeFromList(notesByRelWithExt, lowerRel, norm);
+				if (canon != null && !canon.equals(norm)) {
+					removeFromList(notesByRelWithExt, lowerRel, canon);
+				}
 				removeFromList(notesByRelNoExt, stripExtension(lowerRel), norm);
+				if (canon != null && !canon.equals(norm)) {
+					removeFromList(notesByRelNoExt, stripExtension(lowerRel), canon);
+				}
 			}
 		} else if (IMAGE_EXTS.contains(ext)) {
 			removeFromList(imagesByName, lowerName, norm);
 			removeFromList(imagesByBase, lowerBase, norm);
+			if (canon != null && !canon.equals(norm)) {
+				removeFromList(imagesByName, lowerName, canon);
+				removeFromList(imagesByBase, lowerBase, canon);
+			}
 			if (rel != null) {
-				imagesByRel.remove(rel.toLowerCase(Locale.ROOT), norm);
+				String lowerRel = rel.toLowerCase(Locale.ROOT);
+				removeFromList(imagesByRel, lowerRel, norm);
+				if (canon != null && !canon.equals(norm)) {
+					removeFromList(imagesByRel, lowerRel, canon);
+				}
 			}
 		}
 	}
@@ -221,9 +257,13 @@ public class NoteIndex {
 
 		String lower = cleaned.toLowerCase(Locale.ROOT);
 		// 2. Exact relative path from root
-		Path p = notesByRelWithExt.get(lower);
-		if (p != null && isWithinAllowedRoot(p, null)) {
-			return p;
+		List<Path> relWithExt = notesByRelWithExt.get(lower);
+		if (relWithExt != null) {
+			for (Path candidate : relWithExt) {
+				if (isWithinAllowedRoot(candidate, null)) {
+					return candidate;
+				}
+			}
 		}
 		List<Path> relCandidates = notesByRelNoExt.get(stripNoteExtension(lower));
 		if (relCandidates != null) {
@@ -277,9 +317,13 @@ public class NoteIndex {
 
 		String lower = cleaned.toLowerCase(Locale.ROOT);
 		// 2. Exact relative path from root
-		Path p = imagesByRel.get(lower);
-		if (p != null && isWithinAllowedRoot(p, null)) {
-			return p;
+		List<Path> relCandidates = imagesByRel.get(lower);
+		if (relCandidates != null) {
+			for (Path candidate : relCandidates) {
+				if (isWithinAllowedRoot(candidate, null)) {
+					return candidate;
+				}
+			}
 		}
 
 		// 3. Filename lookup (shortest path wins)
@@ -467,7 +511,9 @@ public class NoteIndex {
 	private static void removeFromList(Map<String, List<Path>> map, String key, Path path) {
 		List<Path> list = map.get(key);
 		if (list != null) {
-			list.remove(path);
+			Path canon = StoragePaths.canonicalize(path);
+			list.removeIf(entry -> entry.equals(path)
+					|| (canon != null && canon.equals(StoragePaths.canonicalize(entry))));
 			if (list.isEmpty()) {
 				map.remove(key);
 			}

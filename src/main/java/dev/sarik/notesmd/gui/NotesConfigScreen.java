@@ -63,6 +63,8 @@ public class NotesConfigScreen extends Screen {
 	private static final List<String> FRONTMATTER_VALUES = List.of("hidden", "collapsed", "expanded");
 	private static final List<String> PINNED_POSITIONS = List.of("top_left", "top_right", "center_left", "center_right", "bottom_left", "bottom_right");
 	private static final double[] PERCENT_STEPS = IntStream.rangeClosed(2, 20).mapToDouble(i -> i * 5 / 100.0).toArray();
+	// A pinned note is never wider than 95% of the screen
+	private static final double[] WIDTH_PERCENT_STEPS = IntStream.rangeClosed(2, 19).mapToDouble(i -> i * 5 / 100.0).toArray();
 	private static final double[] IMAGE_SIZE_STEPS = { 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048 };
 	private static final double[] IMAGE_MEMORY_STEPS = { 4, 8, 16, 32, 64, 128, 256, 512 };
 
@@ -264,7 +266,7 @@ public class NotesConfigScreen extends Screen {
 			draft.pinnedNoteX = -1.0;
 			draft.pinnedNoteY = -1.0;
 		});
-		addSlider("pinnedWidthScale", PERCENT_STEPS, draft.pinnedWidthScale, NotesConfigScreen::percent, () -> true, scale -> draft.pinnedWidthScale = scale);
+		addSlider("pinnedWidthScale", WIDTH_PERCENT_STEPS, draft.pinnedWidthScale, NotesConfigScreen::percent, () -> true, scale -> draft.pinnedWidthScale = scale);
 		addSlider("pinnedHeightScale", PERCENT_STEPS, draft.pinnedHeightScale, NotesConfigScreen::percent, () -> true, scale -> draft.pinnedHeightScale = scale);
 		addToggle("markdownInPinnedNote", () -> draft.markdownInPinnedNote, () -> draft.renderMarkdown, on -> draft.markdownInPinnedNote = on);
 		BooleanSupplier markdown = () -> draft.renderMarkdown && draft.markdownInPinnedNote;
@@ -420,7 +422,7 @@ public class NotesConfigScreen extends Screen {
 		ticksUntilCheck = 0;
 		vaultCheck = Obsidian.check(draft.vaultPath);
 		Path baseRoot = isVaultUsable() ? vaultCheck.folder() : null;
-		vaultSubfolders = baseRoot != null ? Obsidian.listSubfolders(baseRoot, 12) : List.of();
+		vaultSubfolders = baseRoot != null ? Obsidian.listSubfolders(baseRoot, 64) : List.of();
 		Path effectiveRoot = effectiveVaultRoot();
 
 		if (baseRoot != null && !draft.vaultSubfolder.isEmpty() && effectiveRoot == null) {
@@ -545,7 +547,9 @@ public class NotesConfigScreen extends Screen {
 			showError(Tab.OBSIDIAN, "error.vaultPath");
 			return;
 		}
-		if (isVaultUsable() && !draft.vaultSubfolder.isEmpty()) {
+		// Likewise a folder inside it that has been moved away since it was chosen
+		boolean subfolderChanged = !draft.vaultSubfolder.equals(saved.vaultSubfolder) || !draft.vaultPath.equals(saved.vaultPath);
+		if (subfolderChanged && isVaultUsable() && !draft.vaultSubfolder.isEmpty()) {
 			Path sub = Obsidian.folderInside(vaultCheck.folder(), draft.vaultSubfolder);
 			if (sub == null || !Files.isDirectory(sub)) {
 				showError(Tab.OBSIDIAN, "error.vaultSubfolder");

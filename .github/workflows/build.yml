@@ -6,6 +6,9 @@ on:
     tags: ['v*']
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -26,7 +29,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: mod-jar
-          path: build/libs/*
+          path: build/libs/*.jar
       - name: Upload unit test report
         if: ${{ failure() }}
         uses: actions/upload-artifact@v7
@@ -70,6 +73,18 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout sources
+        uses: actions/checkout@v6
+      - name: Verify tag matches mod_version
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          MOD_VER="$(grep -E '^mod_version=' gradle.properties | head -n1 | cut -d= -f2- | tr -d '[:space:]')"
+          MOD_BASE="${MOD_VER%%+mc*}"
+          echo "Tag: $TAG | mod_version: $MOD_VER (base: $MOD_BASE)"
+          if [[ "$TAG" != "$MOD_VER" && "$TAG" != "$MOD_BASE" ]]; then
+            echo "::error::Tag '$TAG' does not match mod_version '$MOD_VER' (or '$MOD_BASE')"
+            exit 1
+          fi
       - name: Download built artifact
         uses: actions/download-artifact@v7
         with:

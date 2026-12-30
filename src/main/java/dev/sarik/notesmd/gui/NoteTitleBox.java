@@ -34,8 +34,11 @@ public class NoteTitleBox extends EditBox {
 		// Suppress EditBox's default sprite frame. Writing the field instead of calling setBordered
 		// keeps the text where a bordered box puts it: padded and vertically centred.
 		bordered = false;
-		super.extractWidgetRenderState(gui, mouseX, mouseY, partialTicks);
-		bordered = true;
+		try {
+			super.extractWidgetRenderState(gui, mouseX, mouseY, partialTicks);
+		} finally {
+			bordered = true;
+		}
 	}
 
 }

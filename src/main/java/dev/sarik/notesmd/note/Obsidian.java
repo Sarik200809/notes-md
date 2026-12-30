@@ -272,18 +272,33 @@ public final class Obsidian {
 	 * hidden folder, where the game would not show its notes.
 	 */
 	public static Path folderInside(Path root, String relative) {
+		if (root == null) {
+			return null;
+		}
+		if (relative == null) {
+			return root;
+		}
 		String text = relative.trim().replace('\\', '/').replaceAll("^/+|/+$", "");
 		if (text.isEmpty()) {
 			return root;
 		}
 		try {
 			Path folder = root.resolve(text).normalize();
-			if (!StoragePaths.canonicalize(folder).startsWith(StoragePaths.canonicalize(root))) {
+			Path canonFolder = StoragePaths.canonicalize(folder);
+			Path canonRoot = StoragePaths.canonicalize(root);
+			if (canonFolder == null || canonRoot == null || !canonFolder.startsWith(canonRoot)) {
 				return null;
 			}
 			for (Path part : root.relativize(folder)) {
 				if (part.toString().startsWith(".")) {
 					return null;
+				}
+			}
+			if (!canonFolder.equals(canonRoot)) {
+				for (Path part : canonRoot.relativize(canonFolder)) {
+					if (part.toString().startsWith(".")) {
+						return null;
+					}
 				}
 			}
 			return folder;
@@ -340,7 +355,9 @@ public final class Obsidian {
 		String fileName = note.getFileName().toString();
 		Path target = trash.resolve(fileName);
 		for (int i = 2; Files.exists(target); i++) {
-			target = trash.resolve(StoragePaths.baseName(fileName) + " " + i + "." + StoragePaths.extensionOf(fileName));
+			String ext = StoragePaths.extensionOf(fileName);
+			String candidate = StoragePaths.baseName(fileName) + " " + i + (!ext.isEmpty() ? "." + ext : "");
+			target = trash.resolve(candidate);
 		}
 		return Files.move(note, target);
 	}

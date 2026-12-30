@@ -202,6 +202,47 @@ class NotesConfigValidationTest {
 	}
 
 	@Test
+	void imageCacheMBClampsTo512() {
+		NotesConfig.Data data = defaults();
+		data.imageCacheMB = 512;
+		assertEquals(512, NotesConfig.validateData(data).imageCacheMB);
+		data.imageCacheMB = 513;
+		assertEquals(512, NotesConfig.validateData(data).imageCacheMB);
+		data.imageCacheMB = 100_000;
+		assertEquals(512, NotesConfig.validateData(data).imageCacheMB);
+		data.imageCacheMB = 256;
+		assertEquals(256, NotesConfig.validateData(data).imageCacheMB);
+	}
+
+	@Test
+	void cldrDateFormatPatternsAreAccepted() {
+		NotesConfig.Data data = defaults();
+		data.dateFormat = "Q yyyy";
+		assertEquals("Q yyyy", NotesConfig.validateData(data).dateFormat);
+		data.dateFormat = "EEEE, d MMMM yyyy";
+		assertEquals("EEEE, d MMMM yyyy", NotesConfig.validateData(data).dateFormat);
+	}
+
+	@Test
+	void utf8BomConfigFileLoadsCleanly() throws Exception {
+		Path file = tmp.resolve("notes_md.json");
+		byte[] json = "{\"maxImageSize\": 384, \"imageCacheMB\": 512, \"watchFiles\": false}"
+				.getBytes(StandardCharsets.UTF_8);
+		byte[] withBom = new byte[json.length + 3];
+		withBom[0] = (byte) 0xEF;
+		withBom[1] = (byte) 0xBB;
+		withBom[2] = (byte) 0xBF;
+		System.arraycopy(json, 0, withBom, 3, json.length);
+		Files.write(file, withBom);
+
+		assertTrue(NotesConfig.loadFrom(file));
+		assertFalse(NotesConfig.isFileBroken());
+		assertEquals(384, NotesConfig.maxImageSize);
+		assertEquals(512, NotesConfig.imageCacheMB);
+		assertFalse(NotesConfig.watchFiles);
+	}
+
+	@Test
 	void vaultSubfolderIsNormalizedAndRoundTripsThroughJson() throws Exception {
 		NotesConfig.Data data = defaults();
 		data.vaultSubfolder = " \\Minecraft\\ ";

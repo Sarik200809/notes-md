@@ -226,7 +226,8 @@ public class MarkdownView extends AbstractScrollArea {
 			double docY = mouseY - contentY + scrollY;
 			RenderedDocument.HitRegion hit = cachedDoc.hitTest(docX, docY);
 			if (hit != null && hit.tooltip() != null && !hit.tooltip().isEmpty()) {
-				gui.setTooltipForNextFrame(font, Component.literal(hit.tooltip()), mouseX, mouseY);
+				int maxTipWidth = Math.max(120, Math.min(260, getWidth() - 20));
+				gui.setTooltipForNextFrame(font, font.split(Component.literal(hit.tooltip()), maxTipWidth), mouseX, mouseY);
 			}
 		}
 	}

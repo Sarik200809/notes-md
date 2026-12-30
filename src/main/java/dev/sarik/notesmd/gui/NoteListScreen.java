@@ -2,17 +2,22 @@ package dev.sarik.notesmd.gui;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.FileVisitOption;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Deque;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.stream.Stream;
 
 import dev.sarik.notesmd.NotesMd;
 import dev.sarik.notesmd.config.NotesConfig;
@@ -20,6 +25,7 @@ import dev.sarik.notesmd.markdown.MdImages;
 import dev.sarik.notesmd.note.Note;
 import dev.sarik.notesmd.note.NoteIndex;
 import dev.sarik.notesmd.note.NoteScope;
+import dev.sarik.notesmd.note.Obsidian;
 import dev.sarik.notesmd.util.NotesToast;
 import dev.sarik.notesmd.util.StoragePaths;
 
@@ -56,6 +62,8 @@ public class NoteListScreen extends Screen {
 	// How far the mouse moves with the button down before a click on a note becomes a drag
 	private static final double DRAG_DISTANCE = 4.0;
 	private static final int DRAG_PILL_WIDTH = 140;
+	// As deep as the note list itself looks
+	private static final int MAX_FOLDER_DEPTH = 16;
 
 	private enum ScopeFilter {
 		ALL, GLOBAL, WORLD
@@ -494,7 +502,7 @@ public class NoteListScreen extends Screen {
 			minecraft.gui.setScreen(new NoteEditScreen(this, null));
 		} else {
 			minecraft.gui.setScreen(NoteEditScreen.forUnsavedNote(this,
-					Note.forNewNoteInFolder(newNoteScope(), selectedFolder)));
+					Note.forNewNoteInFolder(scopeForFolder(selectedFolder), selectedFolder)));
 		}
 	}
 
@@ -593,12 +601,13 @@ public class NoteListScreen extends Screen {
 	private boolean renameFolder(NoteScope scope, String path, String renamed) {
 		File oldDirectory = NoteScope.folderInScope(scope, path);
 		Path from = oldDirectory == null ? null : StoragePaths.canonicalize(oldDirectory.toPath());
+		Path open = activeNote == null ? null : activeNote.getDiskPath();
 		if (!Note.renameFolder(scope, path, renamed)) {
 			return false;
 		}
 		File newDirectory = NoteScope.folderInScope(scope, renamed);
-		Path open = activeNote == null ? null : activeNote.getDiskPath();
-		if (from != null && newDirectory != null && open != null && open.startsWith(from) && !Files.exists(open)) {
+		// Not checked against the disk: after a change of case only, the old path still "exists" on some systems
+		if (!path.equals(renamed) && from != null && newDirectory != null && open != null && open.startsWith(from)) {
 			activeNote = Note.fromPath(newDirectory.toPath().resolve(from.relativize(open)));
 		}
 		List<String> closed = collapsedFolders.stream().filter(folder -> isInside(folder, path)).toList();
@@ -621,25 +630,22 @@ public class NoteListScreen extends Screen {
 	private void confirmDeleteFolder(String path) {
 		NoteScope scope = scopeForFolder(path);
 		File directory = NoteScope.folderInScope(scope, path);
-		long noteFiles = 0;
-		long otherFiles = 0;
+		// Note files and other files
+		long[] found = new long[2];
 		if (directory != null && directory.isDirectory()) {
-			try (Stream<Path> files = Files.walk(directory.toPath())) {
-				for (Path file : files.filter(Files::isRegularFile).toList()) {
-					if (StoragePaths.isNoteFileName(file.getFileName().toString())) {
-						noteFiles++;
-					} else {
-						otherFiles++;
-					}
-				}
-			} catch (IOException e) {
+			try {
+				countFiles(directory.toPath(), found);
+			} catch (IOException | UncheckedIOException e) {
 				NotesMd.LOGGER.warn("Failed to look into folder {}", directory, e);
 				NotesToast.readFailed(path);
 				return;
 			}
 		}
-		boolean trashed = notes.stream().anyMatch(note -> note.getScope() == scope && isInside(folderOf(note), path)
-				&& note.isDeletedToTrash());
+		long noteFiles = found[0];
+		long otherFiles = found[1];
+		// Asked of the folder, since it may hold attachments only
+		boolean trashed = scope == NoteScope.GLOBAL && directory != null
+				&& Obsidian.keepsDeletedNotes(NoteScope.obsidianVaultFor(directory.toPath()));
 		MutableComponent question;
 		if (noteFiles == 0 && otherFiles == 0) {
 			question = Component.translatableWithFallback("notes_md.confirmDeleteFolderEmpty", "Delete empty folder \"%s\"?", path);
@@ -667,6 +673,34 @@ public class NoteListScreen extends Screen {
 			backStack.clear();
 			scrollStack.clear();
 		}));
+	}
+
+	private static void countFiles(Path directory, long[] found) throws IOException {
+		Files.walkFileTree(directory, EnumSet.noneOf(FileVisitOption.class), MAX_FOLDER_DEPTH, new SimpleFileVisitor<>() {
+			@Override
+			public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+				if (Files.isRegularFile(file)) {
+					found[StoragePaths.isNoteFileName(file.getFileName().toString()) ? 0 : 1]++;
+				}
+				return FileVisitResult.CONTINUE;
+			}
+
+			@Override
+			public FileVisitResult visitFileFailed(Path file, IOException e) {
+				NotesMd.LOGGER.warn("Failed to look into {}", file, e);
+				// Counted, so that the folder is not called empty
+				found[1]++;
+				return FileVisitResult.CONTINUE;
+			}
+
+			@Override
+			public FileVisitResult postVisitDirectory(Path dir, IOException e) {
+				if (e != null) {
+					return visitFileFailed(dir, e);
+				}
+				return FileVisitResult.CONTINUE;
+			}
+		});
 	}
 
 	// Dragging a note or folder onto a folder (or back to root)
@@ -1011,8 +1045,12 @@ public class NoteListScreen extends Screen {
 		Note doomed = activeNote;
 		minecraft.gui.setScreen(new ConfirmDialogScreen(this, Component.literal(doomed.getTitle()),
 				ConfirmDialogScreen.deleteQuestion(doomed), () -> {
-					deletedIndex = Math.max(0, treeNotes().indexOf(doomed));
-					doomed.delete();
+					int position = Math.max(0, treeNotes().indexOf(doomed));
+					if (!doomed.delete()) {
+						NotesToast.saveFailed(doomed.getTitle());
+						return;
+					}
+					deletedIndex = position;
 					// Back to where a link was followed from, otherwise the neighbour in the list
 					activeNote = backStack.isEmpty() ? null : backStack.pop();
 					readerScroll = scrollStack.isEmpty() ? 0.0 : scrollStack.pop();

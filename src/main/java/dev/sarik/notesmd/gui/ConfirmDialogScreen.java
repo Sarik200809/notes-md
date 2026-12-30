@@ -101,7 +101,8 @@ public class ConfirmDialogScreen extends Screen {
 
 		int centerX = dialogX + dialogW / 2;
 		int titleY = dialogY + PADDING;
-		gui.centeredText(font, title, centerX, titleY, GuiDraw.TEXT_PRIMARY);
+		gui.centeredText(font, GuiDraw.ellipsize(font, title.getString(), dialogW - PADDING * 2), centerX, titleY,
+				GuiDraw.TEXT_PRIMARY);
 		GuiDraw.drawHorizontalDivider(gui, dialogX + PADDING, titleY + font.lineHeight + 6, dialogW - PADDING * 2, GuiDraw.DIVIDER);
 
 		int lineY = titleY + font.lineHeight + 16;

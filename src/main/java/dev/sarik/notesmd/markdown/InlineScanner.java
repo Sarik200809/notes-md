@@ -62,8 +62,20 @@ public final class InlineScanner {
 		SCAN_DEPTH.set(depth + 1);
 		try { scanRangeBody(s, start, end, styleBits, refLinks, out); } finally { SCAN_DEPTH.set(depth); }
 	}
+	private static final int FAIL_STAR_1 = 1 << 0;
+	private static final int FAIL_UNDER_1 = 1 << 3;
+	private static final int FAIL_TILDE = 1 << 6;
+	private static final int FAIL_EQUAL = 1 << 7;
+	private static final int FAIL_TICK_1 = 1 << 8;
+	private static final int FAIL_COMMENT = 1 << 11;
+	private static final int FAIL_WIKI_CLOSE = 1 << 12;
+	private static final int MAX_HTML_ATTR_TAIL = 512;
+
 	private static void scanRangeBody(String s, int start, int end, int styleBits, Map<String, String> refLinks, List<InlineSpan> out) {
 		StringBuilder textBuf = new StringBuilder();
+		// failState[0]: bitmask of delimiters with no closing match in [current, end)
+		// failState[1]: index up to which inline math '$' has no valid closing match on the current line
+		int[] failState = { 0, -1 };
 		int i = start;
 
 		while (i < end) {
@@ -103,10 +115,13 @@ public final class InlineScanner {
 
 			// Obsidian inline comment %% ... %%
 			if (c == '%' && i + 1 < end && s.charAt(i + 1) == '%') {
-				int close = s.indexOf("%%", i + 2);
-				if (close >= 0 && close < end) {
-					i = close + 2;
-					continue;
+				if ((failState[0] & FAIL_COMMENT) == 0) {
+					int close = s.indexOf("%%", i + 2);
+					if (close >= 0 && close < end) {
+						i = close + 2;
+						continue;
+					}
+					failState[0] |= FAIL_COMMENT;
 				}
 			}
 
@@ -116,7 +131,8 @@ public final class InlineScanner {
 				while (i + ticks < end && s.charAt(i + ticks) == '`') {
 					ticks++;
 				}
-				int close = findClosingTicks(s, i + ticks, end, ticks);
+				int tickBit = ticks <= 3 ? (FAIL_TICK_1 << (ticks - 1)) : 0;
+				int close = (tickBit != 0 && (failState[0] & tickBit) != 0) ? -1 : findClosingTicks(s, i + ticks, end, ticks);
 				if (close >= 0) {
 					flushText(textBuf, styleBits, out);
 					String code = s.substring(i + ticks, close);
@@ -127,6 +143,9 @@ public final class InlineScanner {
 					i = close + ticks;
 					continue;
 				}
+				if (tickBit != 0) {
+					failState[0] |= tickBit;
+				}
 				textBuf.append(s, i, i + ticks);
 				i += ticks;
 				continue;
@@ -134,25 +153,30 @@ public final class InlineScanner {
 
 			// Inline math $...$ (skip $$ display or currency like "$5 ")
 			if (c == '$' && (i + 1 >= end || s.charAt(i + 1) != '$')) {
-				int close = findClosingInlineMath(s, i + 1, end);
-				if (close > i + 1) {
-					flushText(textBuf, styleBits, out);
-					String latex = s.substring(i + 1, close);
-					out.add(new InlineSpan.Text(LatexUnicode.convert(latex), styleBits | InlineSpan.STYLE_MATH));
-					i = close + 1;
-					continue;
+				if (i >= failState[1]) {
+					int close = findClosingInlineMath(s, i + 1, end, failState);
+					if (close > i + 1) {
+						flushText(textBuf, styleBits, out);
+						String latex = s.substring(i + 1, close);
+						out.add(new InlineSpan.Text(LatexUnicode.convert(latex), styleBits | InlineSpan.STYLE_MATH));
+						i = close + 1;
+						continue;
+					}
 				}
 			}
 
 			// Embed ![[...]] or Image ![alt](url)
 			if (c == '!' && i + 1 < end && s.charAt(i + 1) == '[') {
 				if (i + 2 < end && s.charAt(i + 2) == '[') {
-					int close = s.indexOf("]]", i + 3);
-					if (close >= 0 && close < end) {
-						flushText(textBuf, styleBits, out);
-						out.add(parseEmbed(s.substring(i + 3, close)));
-						i = close + 2;
-						continue;
+					if ((failState[0] & FAIL_WIKI_CLOSE) == 0) {
+						int close = s.indexOf("]]", i + 3);
+						if (close >= 0 && close < end) {
+							flushText(textBuf, styleBits, out);
+							out.add(parseEmbed(s.substring(i + 3, close)));
+							i = close + 2;
+							continue;
+						}
+						failState[0] |= FAIL_WIKI_CLOSE;
 					}
 				} else {
 					ParsedMdLink img = tryParseMdLink(s, i + 1, end, refLinks);
@@ -168,12 +192,15 @@ public final class InlineScanner {
 
 			// Wikilink [[...]]
 			if (c == '[' && i + 1 < end && s.charAt(i + 1) == '[') {
-				int close = s.indexOf("]]", i + 2);
-				if (close >= 0 && close < end) {
-					flushText(textBuf, styleBits, out);
-					out.add(parseWikiLink(s.substring(i + 2, close)));
-					i = close + 2;
-					continue;
+				if ((failState[0] & FAIL_WIKI_CLOSE) == 0) {
+					int close = s.indexOf("]]", i + 2);
+					if (close >= 0 && close < end) {
+						flushText(textBuf, styleBits, out);
+						out.add(parseWikiLink(s.substring(i + 2, close)));
+						i = close + 2;
+						continue;
+					}
+					failState[0] |= FAIL_WIKI_CLOSE;
 				}
 			}
 
@@ -206,7 +233,7 @@ public final class InlineScanner {
 
 			// Formatting delimiters: ***, **, *, ___, __, _, ~~, ==
 			if (c == '*' || c == '_' || c == '~' || c == '=') {
-				int consumed = tryParseDelimited(s, i, end, styleBits, refLinks, textBuf, out);
+				int consumed = tryParseDelimited(s, i, end, styleBits, refLinks, textBuf, out, failState);
 				if (consumed > i) {
 					i = consumed;
 					continue;
@@ -283,10 +310,14 @@ public final class InlineScanner {
 	}
 
 	private static int tryParseDelimited(String s, int i, int end, int styleBits, Map<String, String> refLinks,
-			StringBuilder textBuf, List<InlineSpan> out) {
+			StringBuilder textBuf, List<InlineSpan> out, int[] failState) {
 		char c = s.charAt(i);
 		if (c == '~' || c == '=') {
 			if (i + 1 >= end || s.charAt(i + 1) != c) {
+				return -1;
+			}
+			int bit = c == '~' ? FAIL_TILDE : FAIL_EQUAL;
+			if ((failState[0] & bit) != 0) {
 				return -1;
 			}
 			String delim = c == '~' ? "~~" : "==";
@@ -297,6 +328,7 @@ public final class InlineScanner {
 				scanRange(s, i + 2, close, styleBits | addStyle, refLinks, out);
 				return close + 2;
 			}
+			failState[0] |= bit;
 			return -1;
 		}
 
@@ -314,7 +346,12 @@ public final class InlineScanner {
 			return -1;
 		}
 
+		int baseBit = intrawordRestricted ? FAIL_UNDER_1 : FAIL_STAR_1;
 		for (int len = run; len >= 1; len--) {
+			int bit = baseBit << (len - 1);
+			if ((failState[0] & bit) != 0) {
+				continue;
+			}
 			String delim = String.valueOf(c).repeat(len);
 			int close = findClosingDelim(s, i + len, end, delim, intrawordRestricted);
 			if (close > i + len) {
@@ -327,6 +364,7 @@ public final class InlineScanner {
 				scanRange(s, i + len, close, styleBits | addStyle, refLinks, out);
 				return close + len;
 			}
+			failState[0] |= bit;
 		}
 		return -1;
 	}
@@ -385,7 +423,7 @@ public final class InlineScanner {
 		return -1;
 	}
 
-	private static int findClosingInlineMath(String s, int from, int end) {
+	private static int findClosingInlineMath(String s, int from, int end, int[] failState) {
 		if (from >= end || Character.isWhitespace(s.charAt(from))) {
 			return -1;
 		}
@@ -396,6 +434,7 @@ public final class InlineScanner {
 				continue;
 			}
 			if (c == '\n') {
+				failState[1] = i;
 				return -1;
 			}
 			if (c == '$') {
@@ -408,6 +447,7 @@ public final class InlineScanner {
 				}
 			}
 		}
+		failState[1] = end;
 		return -1;
 	}
 
@@ -638,7 +678,7 @@ public final class InlineScanner {
 		}
 		String tag = inside.substring(nameStart, nameEnd).toLowerCase(Locale.ROOT);
 		String tail = inside.substring(nameEnd).trim();
-		if (!tail.isEmpty() && !tail.matches("(?:/\\s*)?(?:[A-Za-z_:][A-Za-z0-9_:.-]*(?:\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s>]+))?\\s*)*/?")) return -1;
+		if (!tail.isEmpty() && !isValidHtmlAttrTail(tail)) return -1;
 
 		if (tag.equals("br")) {
 			flushText(textBuf, styleBits, out);
@@ -707,6 +747,62 @@ public final class InlineScanner {
 		// Unknown tags are stripped only as a matched pair.
 		int unknownClose = findClosingHtmlTag(s, closeIdx + 1, end, tag);
 		return unknownClose >= 0 ? closeIdx + 1 : -1;
+	}
+
+	private static boolean isValidHtmlAttrTail(String tail) {
+		int len = tail.length();
+		if (len > MAX_HTML_ATTR_TAIL) {
+			return false;
+		}
+		int pos = 0;
+		if (pos < len && tail.charAt(pos) == '/') {
+			pos++;
+			while (pos < len && Character.isWhitespace(tail.charAt(pos))) pos++;
+		}
+		while (pos < len) {
+			if (tail.charAt(pos) == '/' && pos == len - 1) {
+				return true;
+			}
+			if (!isHtmlAttrNameStart(tail.charAt(pos))) {
+				return false;
+			}
+			pos++;
+			while (pos < len && isHtmlAttrNameChar(tail.charAt(pos))) pos++;
+			while (pos < len && Character.isWhitespace(tail.charAt(pos))) pos++;
+			if (pos < len && tail.charAt(pos) == '=') {
+				pos++;
+				while (pos < len && Character.isWhitespace(tail.charAt(pos))) pos++;
+				if (pos >= len) {
+					return false;
+				}
+				char q = tail.charAt(pos);
+				if (q == '"' || q == '\'') {
+					int close = tail.indexOf(q, pos + 1);
+					if (close < 0) {
+						return false;
+					}
+					pos = close + 1;
+				} else {
+					int vStart = pos;
+					while (pos < len && !Character.isWhitespace(tail.charAt(pos)) && tail.charAt(pos) != '>') {
+						pos++;
+					}
+					if (pos == vStart) {
+						return false;
+					}
+				}
+				while (pos < len && Character.isWhitespace(tail.charAt(pos))) pos++;
+			}
+		}
+		return true;
+	}
+
+	private static boolean isHtmlAttrNameStart(char c) {
+		return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || c == ':';
+	}
+
+	private static boolean isHtmlAttrNameChar(char c) {
+		return isHtmlAttrNameStart(c) || (c >= '0' && c <= '9') || c == '.' || c == '-';
 	}
 
 	private static boolean hasOpeningHtmlTag(String s, int before, String tag) {

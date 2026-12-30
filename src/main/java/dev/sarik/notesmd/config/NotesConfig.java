@@ -1,11 +1,11 @@
 package dev.sarik.notesmd.config;
 
 import java.io.IOException;
-import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.text.SimpleDateFormat;
+import java.time.DateTimeException;
+import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
 import java.util.Set;
@@ -180,7 +180,7 @@ public final class NotesConfig {
 				? clamp(raw.maxImageSize, 64, 2048)
 				: defaults.maxImageSize;
 		clean.imageCacheMB = raw.imageCacheMB > 0
-				? clamp(raw.imageCacheMB, 4, 256)
+				? clamp(raw.imageCacheMB, 4, 512)
 				: defaults.imageCacheMB;
 
 		clean.renderMermaid = raw.renderMermaid;
@@ -231,8 +231,12 @@ public final class NotesConfig {
 		if (path == null || !Files.exists(path)) {
 			return false;
 		}
-		try (Reader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
-			Data loaded = GSON.fromJson(reader, Data.class);
+		try {
+			String text = Files.readString(path, StandardCharsets.UTF_8);
+			if (text.startsWith("\uFEFF")) {
+				text = text.substring(1);
+			}
+			Data loaded = GSON.fromJson(text, Data.class);
 			applyData(validateData(loaded));
 			return true;
 		} catch (IOException | JsonParseException e) {
@@ -287,10 +291,9 @@ public final class NotesConfig {
 			return false;
 		}
 		try {
-			new SimpleDateFormat(pattern);
-			DateTimeFormatter.ofPattern(pattern);
+			DateTimeFormatter.ofPattern(pattern).format(ZonedDateTime.now());
 			return true;
-		} catch (IllegalArgumentException e) {
+		} catch (IllegalArgumentException | DateTimeException e) {
 			return false;
 		}
 	}
@@ -366,7 +369,7 @@ public final class NotesConfig {
 		private String maxImageSizeComment = "Maximum pixel dimension (64-2048) to downscale loaded images to.";
 		public int maxImageSize = 256;
 
-		private String imageCacheMBComment = "Image texture cache memory budget in megabytes (4-256).";
+		private String imageCacheMBComment = "Image texture cache memory budget in megabytes (4-512).";
 		public int imageCacheMB = 16;
 
 		private String renderMermaidComment = "Render Mermaid diagrams in the note viewer.";

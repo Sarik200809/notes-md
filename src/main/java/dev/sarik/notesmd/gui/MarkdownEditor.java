@@ -26,6 +26,7 @@ public final class MarkdownEditor extends AbstractScrollArea {
 	private static final int MUTED = 0xFF7D8590;
 	private static final int LINE_BG = 0x85000000;
 	private static final int LINE_HEIGHT_MIN = 15;
+	private static final int CODE_BLOCK_BG = 0x66000000;
 
 	private final Minecraft mc;
 	private final Font font;
@@ -35,13 +36,16 @@ public final class MarkdownEditor extends AbstractScrollArea {
 	private int lastLayoutWidth = -1;
 	private boolean sourceMode;
 	private boolean selecting;
+	// The pixel column Up and Down aim for, or -1 until one of them is pressed
+	private int preferredX = -1;
 	private Consumer<String> valueListener = ignored -> {};
 	private Consumer<String> wikiLinkClickHandler = ignored -> {};
 
 	private record Piece(String text, int startCol, int endCol, MarkdownEditorBuffer.StyledSegment style, Component component, int width) {
 	}
 
-	private record Row(int sourceLine, int startCol, int endCol, int y, int leftIndent, List<Piece> pieces, int width) {
+	private record Row(int sourceLine, int startCol, int endCol, int y, int leftIndent, List<Piece> pieces, int width,
+			boolean firstRowOfLine) {
 	}
 
 	public MarkdownEditor(Minecraft mc, Font font, int x, int y, int width, int height) {
@@ -58,6 +62,7 @@ public final class MarkdownEditor extends AbstractScrollArea {
 
 	public void setValue(String text) {
 		buffer.setText(text);
+		preferredX = -1;
 		rebuild();
 		setScrollAmount(0);
 	}
@@ -73,6 +78,7 @@ public final class MarkdownEditor extends AbstractScrollArea {
 	public void setSourceMode(boolean value) {
 		if (sourceMode != value) {
 			sourceMode = value;
+			preferredX = -1;
 			rebuild();
 			ensureCaretVisible();
 		}
@@ -173,13 +179,13 @@ public final class MarkdownEditor extends AbstractScrollArea {
 		gui.enableScissor(x + 1, y + 1, x + w - SCROLLBAR_W - 1, y + h - 1);
 		int baseY = y + PAD - (int) Math.round(scrollAmount());
 		int contentX = x + PAD;
-		drawSelection(gui, contentX, baseY);
-		for (Row row : rows) {
-			int ry = baseY + row.y;
-			if (ry + lineHeight < y || ry > y + h) {
-				continue;
-			}
-			renderRow(gui, row, contentX, ry);
+		// Only the rows on screen are drawn: a long note has thousands
+		int first = Math.max(0, (int) ((scrollAmount() - PAD) / lineHeight));
+		int last = Math.min(rows.size() - 1, (int) ((scrollAmount() - PAD + h) / lineHeight) + 1);
+		drawSelection(gui, contentX, baseY, first, last);
+		for (int i = first; i <= last; i++) {
+			Row row = rows.get(i);
+			renderRow(gui, row, contentX, baseY + row.y);
 		}
 		drawCaret(gui, contentX, baseY);
 		gui.disableScissor();
@@ -195,12 +201,15 @@ public final class MarkdownEditor extends AbstractScrollArea {
 			gui.fill(x, y, x + 2, y + lineHeight, GuiDraw.TEXT_ACCENT);
 			gui.fill(x + 2, y, x + innerW, y + lineHeight, 0x26000000);
 		}
+		if (info.codeBlock()) {
+			gui.fill(x, y, x + innerW, y + lineHeight, CODE_BLOCK_BG);
+		}
 		if (info.divider() && !info.unfolded()) {
 			gui.fill(x, y + lineHeight / 2, x + innerW, y + lineHeight / 2 + 1, 0x44FFFFFF);
 			return;
 		}
-		if (info.checkbox() && !info.unfolded() && row.startCol == 0) {
-			drawCheckbox(gui, x, y, info.checked());
+		if (info.checkbox() && !info.unfolded() && row.firstRowOfLine) {
+			drawCheckbox(gui, x + row.leftIndent - CHECKBOX_INDENT, y, info.checked());
 		}
 		int textX = x + row.leftIndent;
 		if (info.tableRow() && !info.unfolded()) {
@@ -211,7 +220,7 @@ public final class MarkdownEditor extends AbstractScrollArea {
 		int textY = y + (lineHeight - font.lineHeight) / 2;
 		for (Piece p : row.pieces) {
 			MarkdownEditorBuffer.StyledSegment s = p.style;
-			if (s.code()) {
+			if (s.code() && !info.codeBlock()) {
 				gui.fill(px - 2, y + 2, px + p.width + 2, y + lineHeight - 2, 0x99000000);
 				gui.outline(px - 2, y + 2, p.width + 4, lineHeight - 4, GuiDraw.BORDER_SUBTLE);
 			}
@@ -260,14 +269,15 @@ public final class MarkdownEditor extends AbstractScrollArea {
 		gui.fill(x, y + lineHeight - 1, cx, y + lineHeight, 0x33FFFFFF);
 	}
 
-	private void drawSelection(GuiGraphicsExtractor gui, int x, int baseY) {
+	private void drawSelection(GuiGraphicsExtractor gui, int x, int baseY, int first, int last) {
 		if (!buffer.hasSelection()) {
 			return;
 		}
 		int selStart = buffer.getSelectionStartOffset();
 		int selEnd = buffer.getSelectionEndOffset();
-		for (Row r : rows) {
-			int ls = lineOffset(r.sourceLine);
+		for (int i = first; i <= last; i++) {
+			Row r = rows.get(i);
+			int ls = buffer.getLineStartOffset(r.sourceLine);
 			int rowStartOffset = ls + r.startCol;
 			int rowEndOffset = ls + r.endCol;
 			int sa = Math.max(selStart, rowStartOffset);
@@ -304,29 +314,44 @@ public final class MarkdownEditor extends AbstractScrollArea {
 		if (!isFocused()) {
 			return;
 		}
-		int line = buffer.getCaretLine();
-		int col = buffer.getCaretCol();
-		Row matched = null;
-		for (Row r : rows) {
-			if (r.sourceLine == line && col >= r.startCol && col <= r.endCol) {
-				matched = r;
-				break;
-			}
-		}
-		if (matched == null) {
+		int index = caretRowIndex();
+		if (index < 0) {
 			return;
 		}
-		int px = x + matched.leftIndent;
-		for (Piece p : matched.pieces) {
+		Row row = rows.get(index);
+		int px = x + xOf(row, buffer.getCaretCol());
+		int yy = baseY + row.y + (lineHeight - font.lineHeight) / 2;
+		gui.fill(px, yy, px + 1, yy + font.lineHeight, GuiDraw.TEXT_PRIMARY);
+	}
+
+	/** The row the caret is on. Where a line wraps, that is the row the column starts. */
+	private int caretRowIndex() {
+		int line = buffer.getCaretLine();
+		int col = buffer.getCaretCol();
+		int found = -1;
+		for (int i = 0; i < rows.size(); i++) {
+			Row r = rows.get(i);
+			if (r.sourceLine > line) {
+				break;
+			}
+			if (r.sourceLine == line && (found < 0 || col >= r.startCol)) {
+				found = i;
+			}
+		}
+		return found;
+	}
+
+	/** Horizontal position of a column within a row, from the left edge of the text area. */
+	private int xOf(Row row, int col) {
+		int px = row.leftIndent;
+		for (Piece p : row.pieces) {
 			if (col >= p.startCol && col <= p.endCol) {
 				int sub = Math.max(0, Math.min(p.text.length(), col - p.startCol));
-				px += widthOf(p.text.substring(0, sub), p.style);
-				break;
+				return px + widthOf(p.text.substring(0, sub), p.style);
 			}
 			px += p.width;
 		}
-		int yy = baseY + matched.y + (lineHeight - font.lineHeight) / 2;
-		gui.fill(px, yy, px + 1, yy + font.lineHeight, GuiDraw.TEXT_PRIMARY);
+		return px;
 	}
 
 	@Override
@@ -348,7 +373,9 @@ public final class MarkdownEditor extends AbstractScrollArea {
 		}
 		Row row = rows.get(idx);
 		MarkdownEditorBuffer.VisualLineInfo info = buffer.describeLine(row.sourceLine, sourceMode);
-		if (info.checkbox() && !info.unfolded() && row.startCol == 0 && event.x() < getX() + PAD + CHECKBOX_INDENT) {
+		int boxLeft = getX() + PAD + row.leftIndent - CHECKBOX_INDENT;
+		if (info.checkbox() && !info.unfolded() && row.firstRowOfLine
+				&& event.x() >= boxLeft - 3 && event.x() < boxLeft + CHECKBOX_INDENT) {
 			buffer.toggleCheckboxAtLine(row.sourceLine);
 			onTextChanged();
 			return true;
@@ -363,8 +390,9 @@ public final class MarkdownEditor extends AbstractScrollArea {
 				px += p.width;
 			}
 		}
-		int col = columnAt(row, event.x());
-		int off = lineOffset(row.sourceLine) + col;
+		int col = columnAt(idx, event.x() - getX() - PAD);
+		int off = buffer.getLineStartOffset(row.sourceLine) + col;
+		preferredX = -1;
 		setFocused(true);
 		if (doubleClick) {
 			buffer.selectWordAt(row.sourceLine, col);
@@ -390,7 +418,8 @@ public final class MarkdownEditor extends AbstractScrollArea {
 		int idx = rowAt(event.y());
 		if (idx >= 0 && idx < rows.size()) {
 			Row r = rows.get(idx);
-			buffer.setCaretOffset(lineOffset(r.sourceLine) + columnAt(r, event.x()), true);
+			buffer.setCaretOffset(buffer.getLineStartOffset(r.sourceLine) + columnAt(idx, event.x() - getX() - PAD), true);
+			preferredX = -1;
 			rebuild();
 			ensureCaretVisible();
 		}
@@ -432,6 +461,7 @@ public final class MarkdownEditor extends AbstractScrollArea {
 		}
 		if (e.isSelectAll()) {
 			buffer.selectAll();
+			preferredX = -1;
 			rebuild();
 			return true;
 		}
@@ -473,23 +503,19 @@ public final class MarkdownEditor extends AbstractScrollArea {
 				return true;
 			}
 			case InputConstants.KEY_UP -> {
-				buffer.moveVertical(-1, shift);
-				onCaretMoved();
+				moveByRows(-1, shift);
 				return true;
 			}
 			case InputConstants.KEY_DOWN -> {
-				buffer.moveVertical(1, shift);
-				onCaretMoved();
+				moveByRows(1, shift);
 				return true;
 			}
 			case InputConstants.KEY_PAGEUP -> {
-				buffer.moveVertical(-Math.max(1, getHeight() / lineHeight - 1), shift);
-				onCaretMoved();
+				moveByRows(-Math.max(1, getHeight() / lineHeight - 1), shift);
 				return true;
 			}
 			case InputConstants.KEY_PAGEDOWN -> {
-				buffer.moveVertical(Math.max(1, getHeight() / lineHeight - 1), shift);
-				onCaretMoved();
+				moveByRows(Math.max(1, getHeight() / lineHeight - 1), shift);
 				return true;
 			}
 			case InputConstants.KEY_HOME -> {
@@ -568,60 +594,109 @@ public final class MarkdownEditor extends AbstractScrollArea {
 		return Math.min(rows.size() - 1, i);
 	}
 
-	private int columnAt(Row r, double mouseX) {
-		double x = mouseX - (getX() + PAD + r.leftIndent);
+	/** The column of a row closest to {@code areaX}, measured from the left edge of the text area. */
+	private int columnAt(int index, double areaX) {
+		Row r = rows.get(index);
+		double x = areaX - r.leftIndent;
 		int best = r.startCol;
 		double bestDist = Double.MAX_VALUE;
 		double pos = 0;
 		for (Piece p : r.pieces) {
-			for (int i = 0; i <= p.text.length(); i++) {
+			for (int i = 0;; i = p.text.offsetByCodePoints(i, 1)) {
 				double xx = pos + widthOf(p.text.substring(0, i), p.style);
 				double d = Math.abs(xx - x);
 				if (d < bestDist) {
 					bestDist = d;
 					best = p.startCol + i;
 				}
+				if (i >= p.text.length()) {
+					break;
+				}
 			}
 			pos += p.width;
 		}
-		return Math.max(r.startCol, Math.min(r.endCol, best));
+		int max = r.endCol;
+		// Where a line wraps, its end column belongs to the next row
+		if (index + 1 < rows.size() && rows.get(index + 1).sourceLine == r.sourceLine && max > r.startCol) {
+			max = buffer.getLine(r.sourceLine).offsetByCodePoints(max, -1);
+		}
+		return Math.max(r.startCol, Math.min(max, best));
 	}
 
-	private int lineOffset(int line) {
-		int p = 0;
-		for (int i = 0; i < line; i++) {
-			p += buffer.getLine(i).length() + 1;
+	/** Up, Down and the Page keys move by rows as drawn, so that they work inside wrapped lines. */
+	private void moveByRows(int delta, boolean extendSelection) {
+		ensureLayout();
+		int from = caretRowIndex();
+		if (from < 0) {
+			return;
 		}
-		return p;
+		if (preferredX < 0) {
+			preferredX = xOf(rows.get(from), buffer.getCaretCol());
+		}
+		int to = Math.max(0, Math.min(rows.size() - 1, from + delta));
+		if (to == from) {
+			// Still ends the current undo step and drops a selection, like any other caret key
+			buffer.setCaretOffset(buffer.getCaretOffset(), extendSelection);
+			onCaretMovedVertically();
+			return;
+		}
+		int line = rows.get(to).sourceLine;
+		if (line != buffer.getCaretLine()) {
+			// The line unfolds under the caret and may then wrap differently, so lay it out first
+			int sub = to - firstRowOf(line);
+			buffer.setCaret(line, 0, extendSelection);
+			rebuild();
+			int first = firstRowOf(line);
+			int last = first;
+			while (last + 1 < rows.size() && rows.get(last + 1).sourceLine == line) {
+				last++;
+			}
+			to = delta == 1 ? first : delta == -1 ? last : Math.min(first + sub, last);
+		}
+		buffer.setCaretOffset(buffer.getLineStartOffset(line) + columnAt(to, preferredX), extendSelection);
+		onCaretMovedVertically();
+	}
+
+	private int firstRowOf(int line) {
+		for (int i = 0; i < rows.size(); i++) {
+			if (rows.get(i).sourceLine == line) {
+				return i;
+			}
+		}
+		return 0;
+	}
+
+	private void onCaretMovedVertically() {
+		rebuild();
+		ensureCaretVisible();
 	}
 
 	private void onCaretMoved() {
+		preferredX = -1;
 		rebuild();
 		ensureCaretVisible();
 	}
 
 	private void onTextChanged() {
+		preferredX = -1;
 		rebuild();
 		ensureCaretVisible();
 		valueListener.accept(buffer.getText());
 	}
 
 	private void ensureCaretVisible() {
-		int line = buffer.getCaretLine();
-		int col = buffer.getCaretCol();
-		for (Row r : rows) {
-			if (r.sourceLine == line && col >= r.startCol && col <= r.endCol) {
-				double top = r.y;
-				double bottom = r.y + lineHeight;
-				double viewH = Math.max(lineHeight, getHeight() - PAD * 2);
-				double current = scrollAmount();
-				if (top < current) {
-					setScrollAmount(top);
-				} else if (bottom > current + viewH) {
-					setScrollAmount(bottom - viewH);
-				}
-				return;
-			}
+		int index = caretRowIndex();
+		if (index < 0) {
+			return;
+		}
+		double top = rows.get(index).y;
+		double bottom = top + lineHeight;
+		double viewH = Math.max(lineHeight, getHeight() - PAD * 2);
+		double current = scrollAmount();
+		if (top < current) {
+			setScrollAmount(top);
+		} else if (bottom > current + viewH) {
+			setScrollAmount(bottom - viewH);
 		}
 	}
 
@@ -633,21 +708,38 @@ public final class MarkdownEditor extends AbstractScrollArea {
 
 	private void rebuild() {
 		rows.clear();
+		if (lastLayoutWidth != getWidth()) {
+			preferredX = -1;
+		}
 		lastLayoutWidth = getWidth();
 		int y = 0;
 		int baseWidth = Math.max(24, getWidth() - PAD * 2 - SCROLLBAR_W - 4);
 		int lineCount = buffer.getLineCount();
 		for (int i = 0; i < lineCount; i++) {
 			MarkdownEditorBuffer.VisualLineInfo info = buffer.describeLine(i, sourceMode);
-			int indent = info.checkbox() && !info.unfolded() ? CHECKBOX_INDENT : 0;
+			// A nested task keeps its indentation, which hiding the marker would take away
+			int indent = info.checkbox() && !info.unfolded()
+					? CHECKBOX_INDENT + Math.min(indentWidth(i), baseWidth / 2)
+					: 0;
 			int wrapWidth = Math.max(24, baseWidth - indent);
 			List<Piece> pieces = piecesFor(i, info);
 			if (pieces.isEmpty()) {
 				int lineLen = buffer.getLine(i).length();
-				rows.add(new Row(i, 0, lineLen, y, indent, List.of(), 0));
+				rows.add(new Row(i, 0, lineLen, y, indent, List.of(), 0, true));
 				y += lineHeight;
 				continue;
 			}
+			// A folded table line is drawn cell by cell, as one row however long it is
+			if (info.tableRow() && !info.unfolded()) {
+				int total = 0;
+				for (Piece p : pieces) {
+					total += p.width;
+				}
+				rows.add(new Row(i, 0, buffer.getLine(i).length(), y, indent, List.copyOf(pieces), total, true));
+				y += lineHeight;
+				continue;
+			}
+			boolean firstRow = true;
 			int start = pieces.get(0).startCol;
 			int used = 0;
 			List<Piece> current = new ArrayList<>();
@@ -655,7 +747,8 @@ public final class MarkdownEditor extends AbstractScrollArea {
 				List<Piece> chunks = splitPiece(original, wrapWidth);
 				for (Piece p : chunks) {
 					if (used > 0 && used + p.width > wrapWidth) {
-						rows.add(new Row(i, start, p.startCol, y, indent, List.copyOf(current), used));
+						rows.add(new Row(i, start, p.startCol, y, indent, List.copyOf(current), used, firstRow));
+						firstRow = false;
 						y += lineHeight;
 						start = p.startCol;
 						current.clear();
@@ -666,10 +759,19 @@ public final class MarkdownEditor extends AbstractScrollArea {
 				}
 			}
 			int end = pieces.get(pieces.size() - 1).endCol;
-			rows.add(new Row(i, start, end, y, indent, List.copyOf(current), used));
+			rows.add(new Row(i, start, end, y, indent, List.copyOf(current), used, firstRow));
 			y += lineHeight;
 		}
 		super.refreshScrollAmount();
+	}
+
+	private int indentWidth(int line) {
+		String raw = buffer.getLine(line);
+		int end = 0;
+		while (end < raw.length() && Character.isWhitespace(raw.charAt(end))) {
+			end++;
+		}
+		return font.width(raw.substring(0, end).replace("\t", "    "));
 	}
 
 	private List<Piece> splitPiece(Piece p, int maxWidth) {
@@ -679,11 +781,18 @@ public final class MarkdownEditor extends AbstractScrollArea {
 		List<Piece> out = new ArrayList<>();
 		int at = 0;
 		while (at < p.text.length()) {
-			int end = at + 1;
-			while (end <= p.text.length() && widthOf(p.text.substring(at, end), p.style) <= maxWidth) {
-				end++;
+			// By code points, so that an emoji is never cut in two
+			int end = at;
+			while (end < p.text.length()) {
+				int next = p.text.offsetByCodePoints(end, 1);
+				if (widthOf(p.text.substring(at, next), p.style) > maxWidth) {
+					break;
+				}
+				end = next;
 			}
-			end = Math.max(at + 1, end - 1);
+			if (end == at) {
+				end = p.text.offsetByCodePoints(at, 1);
+			}
 			if (end < p.text.length() && !Character.isWhitespace(p.text.charAt(end))) {
 				int space = p.text.lastIndexOf(' ', end - 1);
 				if (space > at) {
@@ -709,7 +818,7 @@ public final class MarkdownEditor extends AbstractScrollArea {
 			} else {
 				start = raw.indexOf(seg.text(), at);
 				if (start < 0) {
-					start = at;
+					start = Math.min(at, raw.length());
 				}
 				at = start + seg.text().length();
 			}

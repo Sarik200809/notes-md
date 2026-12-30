@@ -42,7 +42,12 @@ public enum NoteScope {
 			if (world == null || world.isEmpty()) {
 				return rootSaveDirectory();
 			}
-			return StoragePaths.ensureDirectory(new File(rootSaveDirectory(), world));
+			File root = rootSaveDirectory();
+			Path resolved = root.toPath().resolve(world);
+			if (!StoragePaths.isUnder(resolved, root.toPath())) {
+				return root;
+			}
+			return StoragePaths.ensureDirectory(resolved.toFile());
 		}
 	},
 
@@ -53,7 +58,12 @@ public enum NoteScope {
 			if (serverId == null || serverId.isEmpty()) {
 				return rootSaveDirectory();
 			}
-			return StoragePaths.ensureDirectory(new File(rootSaveDirectory(), serverId));
+			File root = rootSaveDirectory();
+			Path resolved = root.toPath().resolve(serverId);
+			if (!StoragePaths.isUnder(resolved, root.toPath())) {
+				return root;
+			}
+			return StoragePaths.ensureDirectory(resolved.toFile());
 		}
 	};
 

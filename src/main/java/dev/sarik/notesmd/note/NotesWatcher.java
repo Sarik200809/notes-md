@@ -105,7 +105,36 @@ public class NotesWatcher {
 	}
 
 	public boolean isRunning() {
-		return running.get();
+		return running.get() || fallbackPolling;
+	}
+
+	/**
+	 * Cancels and removes every {@link WatchKey} at or under {@code dir} (canonical comparison).
+	 * Needed before renaming/deleting a watched folder on Windows, where open watch handles
+	 * block the filesystem operation.
+	 */
+	public void unregisterSubtree(Path dir) {
+		if (dir == null) {
+			return;
+		}
+		Path canonDir = StoragePaths.canonicalize(dir);
+		if (canonDir == null) {
+			return;
+		}
+		synchronized (watchLock) {
+			Iterator<Map.Entry<Path, WatchKey>> it = dirToKey.entrySet().iterator();
+			while (it.hasNext()) {
+				Map.Entry<Path, WatchKey> entry = it.next();
+				Path keyCanon = StoragePaths.canonicalize(entry.getKey());
+				Path toCompare = keyCanon != null ? keyCanon : entry.getKey();
+				if (toCompare.equals(canonDir) || toCompare.startsWith(canonDir)) {
+					WatchKey key = entry.getValue();
+					key.cancel();
+					keyToDir.remove(key);
+					it.remove();
+				}
+			}
+		}
 	}
 
 	public boolean isFallbackPolling() {
@@ -135,6 +164,7 @@ public class NotesWatcher {
 	public void stop() {
 		synchronized (watchLock) {
 			running.set(false);
+			fallbackPolling = false;
 			for (WatchKey key : keyToDir.keySet()) {
 				key.cancel();
 			}
@@ -170,7 +200,10 @@ public class NotesWatcher {
 		this.configDir = this.configFile != null ? this.configFile.getParent() : null;
 
 		synchronized (watchLock) {
-			if (!running.get() || watchService == null) {
+			if (!running.get() && !fallbackPolling) {
+				return;
+			}
+			if (watchService == null) {
 				return;
 			}
 			Set<Path> desiredDirs = new HashSet<>();
@@ -436,10 +469,13 @@ public class NotesWatcher {
 					continue;
 				}
 
+				boolean imagesOnlyDir = isOnlyInAttachments(dir);
+
 				if (kind == StandardWatchEventKinds.ENTRY_DELETE) {
-					if (isRelevantFileName(nameStr)) {
+					if (isRelevantFileName(nameStr) && (!imagesOnlyDir || StoragePaths.isImageFileName(nameStr))) {
 						enqueue(child, EventKind.DELETE, false, nowNanos);
-					} else if (unregisterDeletedSubtree(child) || matchingRecursiveRoot(child) != null) {
+					} else if (!isRelevantFileName(nameStr)
+							&& (unregisterDeletedSubtree(child) || matchingRecursiveRoot(child) != null)) {
 						// Deleted directory inside a watched tree: notify main thread so NoteIndex.removeUnder runs.
 						enqueue(child, EventKind.DELETE, false, nowNanos);
 					}
@@ -447,7 +483,8 @@ public class NotesWatcher {
 				}
 
 				EventKind ek = mapKind(kind);
-				if (ek != null && isRelevantFileName(nameStr)) {
+				if (ek != null && isRelevantFileName(nameStr)
+						&& (!imagesOnlyDir || StoragePaths.isImageFileName(nameStr))) {
 					enqueue(child, ek, false, nowNanos);
 				}
 			}
@@ -480,11 +517,16 @@ public class NotesWatcher {
 
 	private boolean unregisterDeletedSubtree(Path deletedDir) {
 		boolean found = false;
+		Path canonDeleted = StoragePaths.canonicalize(deletedDir);
 		synchronized (watchLock) {
 			Iterator<Map.Entry<Path, WatchKey>> it = dirToKey.entrySet().iterator();
 			while (it.hasNext()) {
 				Map.Entry<Path, WatchKey> entry = it.next();
-				if (entry.getKey().startsWith(deletedDir)) {
+				Path keyCanon = StoragePaths.canonicalize(entry.getKey());
+				boolean under = entry.getKey().startsWith(deletedDir)
+						|| (canonDeleted != null && keyCanon != null
+								&& (keyCanon.equals(canonDeleted) || keyCanon.startsWith(canonDeleted)));
+				if (under) {
 					WatchKey k = entry.getValue();
 					k.cancel();
 					keyToDir.remove(k);
@@ -496,11 +538,52 @@ public class NotesWatcher {
 		return found;
 	}
 
+	/** True when {@code p} is under the attachments root only (not under global or scope roots). */
+	private boolean isOnlyInAttachments(Path p) {
+		if (p == null) {
+			return false;
+		}
+		Path canon = StoragePaths.canonicalize(p);
+		Path probe = canon != null ? canon : p;
+		Path a = this.attachmentsRoot;
+		if (a == null || !probe.startsWith(a)) {
+			return false;
+		}
+		Path g = this.globalRoot;
+		if (g != null && probe.startsWith(g)) {
+			return false;
+		}
+		Path s = this.scopeRoot;
+		return s == null || !probe.startsWith(s);
+	}
+
+	private boolean isUnderGlobalOrScope(Path p) {
+		if (p == null) {
+			return false;
+		}
+		Path canon = StoragePaths.canonicalize(p);
+		Path probe = canon != null ? canon : p;
+		Path g = this.globalRoot;
+		if (g != null && probe.startsWith(g)) {
+			return true;
+		}
+		Path s = this.scopeRoot;
+		return s != null && probe.startsWith(s);
+	}
+
 	private void registerSubtreeAndEmitCreatedFiles(Path createdDir, Path baseRoot, long nowNanos) {
+		Path canonCreated = StoragePaths.canonicalize(createdDir);
+		if (canonCreated != null && isUnderGlobalOrScope(canonCreated)) {
+			enqueue(canonCreated, EventKind.CREATE, false, nowNanos);
+		}
+		int depthRemaining = MAX_WATCH_DEPTH - depthRelativeTo(createdDir, baseRoot);
+		if (depthRemaining <= 0) {
+			return;
+		}
+		boolean imagesOnly = isOnlyInAttachments(createdDir);
 		Set<Path> newDirs = new HashSet<>();
 		List<Path> createdFiles = new ArrayList<>();
 		try {
-			int depthRemaining = Math.max(1, MAX_WATCH_DEPTH - depthRelativeTo(createdDir, baseRoot));
 			Files.walkFileTree(createdDir, EnumSet.noneOf(FileVisitOption.class), depthRemaining, new SimpleFileVisitor<>() {
 				@Override
 				public FileVisitResult preVisitDirectory(Path d, BasicFileAttributes attrs) {
@@ -515,7 +598,8 @@ public class NotesWatcher {
 				@Override
 				public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
 					Path fn = file.getFileName();
-					if (fn != null && isRelevantFileName(fn.toString())) {
+					if (fn != null && isRelevantFileName(fn.toString())
+							&& (!imagesOnly || StoragePaths.isImageFileName(fn.toString()))) {
 						createdFiles.add(StoragePaths.canonicalize(file));
 					}
 					return FileVisitResult.CONTINUE;
@@ -552,6 +636,9 @@ public class NotesWatcher {
 	}
 
 	private void enqueue(Path path, EventKind kind, boolean isConfig, long nowNanos) {
+		if (!running.get() && !fallbackPolling) {
+			return;
+		}
 		pending.compute(path, (k, existing) -> {
 			if (existing == null) {
 				return new PendingEvent(kind, nowNanos, isConfig);

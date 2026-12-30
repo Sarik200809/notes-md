@@ -11,7 +11,7 @@ Notes MD is a clientside Fabric mod for Minecraft 26.3 that provides an in-game 
 - **Live Obsidian vault sync** — point Notes MD at your Obsidian vault (or scope it to a single subfolder) to read and edit the exact same files with live updates.
 - **Mermaid diagrams** — native in-game layout and rendering for flowcharts, sequence diagrams, state diagrams, ER diagrams, architecture diagrams, user journeys, mindmaps, and pie charts.
 - **Interactive pinned HUD** — pin a note on screen; while chat is open, scroll, drag to reposition with snap-back docking (**Shift** to bypass), resize from any of the **4 corners** or **4 edges** with the opposite edge anchored, or double-click an edge/corner to fit.
-- **Mod Menu integration** — open the full settings screen from the Workspace or via [Mod Menu](https://modrinth.com/mod/mod-menu).
+- **Mod Menu integration** — open the full settings screen from the Workspace or via [Mod Menu](https://modrinth.com/mod/modmenu).
 
 ## Markdown support
 
@@ -96,8 +96,8 @@ Settings can be edited in-game via **Settings** in the note list or through Mod 
 | `markdownInPinnedNote` | `true` | Render Markdown in the pinned HUD |
 | `renderImages` | `true` | Render inline images in the viewer |
 | `imagesInPinnedNote` | `true` | Render inline images in the pinned HUD |
-| `maxImageSize` | `256` | Maximum pixel dimension for loaded images (`16`–`2048`) |
-| `imageCacheMB` | `16` | Texture cache budget in megabytes (`1`–`512`) |
+| `maxImageSize` | `256` | Maximum pixel dimension for loaded images (`64`–`2048`) |
+| `imageCacheMB` | `16` | Texture cache budget in megabytes (`4`–`512`) |
 | `renderMermaid` | `true` | Render Mermaid diagrams in the viewer |
 | `mermaidInPinnedNote` | `true` | Render Mermaid diagrams in the pinned HUD |
 | `frontmatterDisplay` | `collapsed` | YAML frontmatter display mode: `hidden`, `collapsed`, or `expanded` |

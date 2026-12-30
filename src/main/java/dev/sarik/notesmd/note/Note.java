@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitOption;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -25,6 +26,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.UUID;
 
 import dev.sarik.notesmd.NotesMd;
 import dev.sarik.notesmd.config.NotesConfig;
@@ -510,11 +512,42 @@ public class Note {
 
 	private static String uncollidingSaveName(File dir, String name, Path ownPrevCanon) {
 		String clean = sanitizeFileName(name);
+		int dashes = 0;
 		String candidate = clean;
 		while (collidesInDir(dir, candidate, ownPrevCanon)) {
-			candidate = candidate + "-";
+			dashes++;
+			candidate = truncateUtf8(clean, Math.max(1, MAX_UTF8_STEM_BYTES - dashes)) + "-".repeat(dashes);
 		}
 		return candidate;
+	}
+
+	/** Truncates {@code text} to at most {@code maxBytes} UTF-8 bytes on code-point boundaries. */
+	static String truncateUtf8(String text, int maxBytes) {
+		if (text == null || maxBytes <= 0) {
+			return "";
+		}
+		int bytes = 0;
+		int offset = 0;
+		while (offset < text.length()) {
+			int cp = text.codePointAt(offset);
+			int cpBytes = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+			if (bytes + cpBytes > maxBytes) {
+				break;
+			}
+			bytes += cpBytes;
+			offset += Character.charCount(cp);
+		}
+		return text.substring(0, offset);
+	}
+
+	private static final int MAX_UTF8_STEM_BYTES = 220;
+
+	private static String trimTrailingDotsAndSpaces(String s) {
+		int end = s.length();
+		while (end > 0 && (s.charAt(end - 1) == ' ' || s.charAt(end - 1) == '.')) {
+			end--;
+		}
+		return s.substring(0, end);
 	}
 
 	private static boolean collidesInDir(File dir, String baseName, Path ownPrevCanon) {
@@ -826,11 +859,13 @@ public class Note {
 		return new Note(title + " Copy", rawText, scope, saveDir, extension).save();
 	}
 
-	public void delete() {
-		if (diskFile != null && deleteFile()) {
-			NoteIndex.INSTANCE.removeFile(diskPath);
+	public boolean delete() {
+		if (diskFile != null && !deleteFile()) {
+			return false;
 		}
+		NoteIndex.INSTANCE.removeFile(diskPath);
 		NotesMd.onNoteDeleted(this);
+		return true;
 	}
 
 	private boolean deleteFile() {
@@ -881,9 +916,14 @@ public class Note {
 		NoteScope scope = from.scope != null ? from.scope : NoteScope.GLOBAL;
 		Path current = from.diskPath != null ? from.diskPath.getParent() : null;
 		Path newNotes = scope.newNoteDirectory(current).toPath();
-		Path root = scope == NoteScope.GLOBAL ? NoteScope.vaultRoot() : null;
-		Obsidian.LinkTarget target = Obsidian.linkTarget(link, root != null ? root : newNotes, current, newNotes);
-		File folder = (root != null ? target.folder() : newNotes).toFile();
+		File rootFile = scope.currentSaveDirectory();
+		Path root = rootFile != null ? StoragePaths.canonicalize(rootFile.toPath()) : null;
+		if (root == null) {
+			root = newNotes;
+		}
+		Obsidian.LinkTarget target = Obsidian.linkTarget(link, root, current, newNotes);
+		Path folderPath = target.folder() != null ? target.folder() : newNotes;
+		File folder = folderPath.toFile();
 		return new Note(target.title(), "", scope, folder, NotesConfig.newNoteExtension);
 	}
 
@@ -960,6 +1000,10 @@ public class Note {
 		String stem = (firstDot >= 0 ? cleaned.substring(0, firstDot) : cleaned).toUpperCase(Locale.ROOT);
 		if (WINDOWS_RESERVED_NAMES.contains(stem)) {
 			cleaned = "_" + cleaned;
+		}
+		cleaned = trimTrailingDotsAndSpaces(truncateUtf8(cleaned, MAX_UTF8_STEM_BYTES));
+		if (cleaned.isEmpty()) {
+			return "New Note";
 		}
 		return cleaned;
 	}
@@ -1149,6 +1193,37 @@ public class Note {
 		}
 	}
 
+	/**
+	 * Moves {@code src} to {@code dst}; for a case-only rename on a case-insensitive filesystem
+	 * ({@code sameFile} but a different name) goes via a temporary sibling so the new case sticks,
+	 * rolling back to the original name if the second move fails.
+	 */
+	static void moveFolder(Path src, Path dst, boolean sameFile, String oldNorm, String newNorm) throws IOException {
+		if (dst.getParent() != null) {
+			Files.createDirectories(dst.getParent());
+		}
+		if (sameFile && oldNorm != null && newNorm != null && !oldNorm.equals(newNorm)) {
+			Path parent = dst.getParent() != null ? dst.getParent() : src.getParent();
+			Path tmp = parent.resolve(".notes-md-rename-" + UUID.randomUUID());
+			int guard = 0;
+			while (Files.exists(tmp, LinkOption.NOFOLLOW_LINKS) && guard++ < 100) {
+				tmp = parent.resolve(".notes-md-rename-" + UUID.randomUUID());
+			}
+			Files.move(src, tmp);
+			try {
+				Files.move(tmp, dst);
+			} catch (IOException e) {
+				try {
+					Files.move(tmp, src);
+				} catch (IOException ignored) {
+				}
+				throw e;
+			}
+		} else {
+			Files.move(src, dst);
+		}
+	}
+
 	static boolean renameFolderUnder(Path root, String oldRel, String newRel) {
 		if (root == null || !isValidFolderPath(oldRel) || !isValidFolderPath(newRel)) {
 			return false;
@@ -1177,10 +1252,7 @@ public class Note {
 			return false;
 		}
 		try {
-			if (dst.getParent() != null) {
-				Files.createDirectories(dst.getParent());
-			}
-			Files.move(src, dst);
+			moveFolder(src, dst, sameFile, oldNorm, newNorm);
 			return true;
 		} catch (IOException e) {
 			return false;
@@ -1192,23 +1264,41 @@ public class Note {
 			return false;
 		}
 		Path target = resolveFolderUnder(root, normalizeFolderPath(rel));
-		if (target == null || !Files.isDirectory(target)) {
+		if (target == null) {
+			return false;
+		}
+		if (Files.isSymbolicLink(target)) {
+			try {
+				Files.deleteIfExists(target);
+				return !Files.exists(target, LinkOption.NOFOLLOW_LINKS);
+			} catch (IOException e) {
+				return false;
+			}
+		}
+		if (!Files.isDirectory(target)) {
 			return false;
 		}
 		if (trashVault != null) {
 			List<Path> files = new ArrayList<>();
+			List<Path> symlinks = new ArrayList<>();
 			List<Path> dirs = new ArrayList<>();
 			try {
 				Files.walkFileTree(target, new SimpleFileVisitor<>() {
 					@Override
 					public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+						if (attrs.isSymbolicLink()) {
+							symlinks.add(dir);
+							return FileVisitResult.SKIP_SUBTREE;
+						}
 						dirs.add(dir);
 						return FileVisitResult.CONTINUE;
 					}
 
 					@Override
 					public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-						if (attrs.isRegularFile()) {
+						if (attrs.isSymbolicLink()) {
+							symlinks.add(file);
+						} else if (attrs.isRegularFile()) {
 							files.add(file);
 						}
 						return FileVisitResult.CONTINUE;
@@ -1225,6 +1315,9 @@ public class Note {
 			try {
 				for (Path file : files) {
 					Obsidian.moveToTrash(trashVault, file);
+				}
+				for (Path link : symlinks) {
+					Files.deleteIfExists(link);
 				}
 			} catch (IOException e) {
 				return false;
@@ -1333,42 +1426,43 @@ public class Note {
 		}
 		Path src = srcFile.toPath();
 		Path dst = dstFile.toPath();
-		if (!Files.isDirectory(src)) {
-			return false;
-		}
-		Path srcCanon = StoragePaths.canonicalize(src);
-		Path dstCanon = StoragePaths.canonicalize(dst);
-		boolean sameFile = false;
+		NotesMd.unregisterWatchedSubtree(src);
 		try {
-			sameFile = Files.isSameFile(src, dst);
-		} catch (IOException ignored) {
-		}
-		if (!sameFile && srcCanon != null && dstCanon != null && dstCanon.startsWith(srcCanon)) {
-			return false;
-		}
-		if (Files.exists(dst) && !sameFile) {
-			return false;
-		}
-		try {
-			if (dst.getParent() != null) {
-				Files.createDirectories(dst.getParent());
+			if (!Files.isDirectory(src)) {
+				return false;
 			}
-			Files.move(src, dst);
-		} catch (IOException e) {
-			return false;
-		}
-		if (NotesMd.pinnedNote != null) {
-			Path pinnedPath = NotesMd.pinnedNote.getDiskPath();
-			if (pinnedPath != null && srcCanon != null) {
-				Path pinnedCanon = StoragePaths.canonicalize(pinnedPath);
-				if (pinnedCanon != null && pinnedCanon.startsWith(srcCanon)) {
-					NotesMd.pinnedNote.repointPath(dst.resolve(srcCanon.relativize(pinnedCanon)));
+			Path srcCanon = StoragePaths.canonicalize(src);
+			Path dstCanon = StoragePaths.canonicalize(dst);
+			boolean sameFile = false;
+			try {
+				sameFile = Files.isSameFile(src, dst);
+			} catch (IOException ignored) {
+			}
+			if (!sameFile && srcCanon != null && dstCanon != null && dstCanon.startsWith(srcCanon)) {
+				return false;
+			}
+			if (Files.exists(dst) && !sameFile) {
+				return false;
+			}
+			try {
+				moveFolder(src, dst, sameFile, oldNorm, newNorm);
+			} catch (IOException e) {
+				return false;
+			}
+			if (NotesMd.pinnedNote != null) {
+				Path pinnedPath = NotesMd.pinnedNote.getDiskPath();
+				if (pinnedPath != null && srcCanon != null) {
+					Path pinnedCanon = StoragePaths.canonicalize(pinnedPath);
+					if (pinnedCanon != null && pinnedCanon.startsWith(srcCanon)) {
+						NotesMd.pinnedNote.repointPath(dst.resolve(srcCanon.relativize(pinnedCanon)));
+					}
 				}
 			}
+			rebuildIndexOnly();
+			return true;
+		} finally {
+			NotesMd.syncWatcherRoots();
 		}
-		rebuildIndexOnly();
-		NotesMd.syncWatcherRoots();
-		return true;
 	}
 
 	public static boolean deleteFolder(NoteScope scope, String relativePath) {
@@ -1383,30 +1477,54 @@ public class Note {
 			return false;
 		}
 		Path target = targetFile.toPath();
-		Path rootCanon = StoragePaths.canonicalize(rootFile.toPath());
-		Path targetCanon = StoragePaths.canonicalize(target);
-		if (!Files.isDirectory(target) || rootCanon == null || targetCanon == null
-				|| !targetCanon.startsWith(rootCanon) || targetCanon.equals(rootCanon)) {
-			return false;
-		}
-		Path trashVault = null;
-		if (resolvedScope == NoteScope.GLOBAL) {
-			Path vault = NoteScope.obsidianVaultFor(target);
-			if (vault != null && Obsidian.keepsDeletedNotes(vault)) {
-				trashVault = vault;
+		NotesMd.unregisterWatchedSubtree(target);
+		try {
+			Path rootCanon = StoragePaths.canonicalize(rootFile.toPath());
+			Path targetCanon = StoragePaths.canonicalize(target);
+			boolean isSymlink = Files.isSymbolicLink(target);
+			boolean targetOk;
+			if (isSymlink) {
+				Path parent = target.getParent();
+				Path parentCanon = parent != null ? StoragePaths.canonicalize(parent) : null;
+				targetOk = parentCanon != null && rootCanon != null && parentCanon.startsWith(rootCanon);
+			} else {
+				targetOk = Files.isDirectory(target) && targetCanon != null && rootCanon != null
+						&& targetCanon.startsWith(rootCanon) && !targetCanon.equals(rootCanon);
 			}
+			if (!targetOk) {
+				return false;
+			}
+			Path trashVault = null;
+			if (resolvedScope == NoteScope.GLOBAL) {
+				Path vault = NoteScope.obsidianVaultFor(target);
+				if (vault != null && Obsidian.keepsDeletedNotes(vault)) {
+					trashVault = vault;
+				}
+			}
+			if (!deleteFolderUnder(rootCanon, normalized, trashVault)) {
+				return false;
+			}
+			return true;
+		} finally {
+			Note pinned = NotesMd.pinnedNote;
+			if (pinned != null) {
+				Path pinnedPath = pinned.getDiskPath();
+				Path targetCanon2 = StoragePaths.canonicalize(target);
+				boolean underTarget = false;
+				if (pinnedPath != null) {
+					Path pinnedCanon = StoragePaths.canonicalize(pinnedPath);
+					underTarget = (targetCanon2 != null && pinnedCanon != null
+							&& pinnedCanon.startsWith(targetCanon2))
+							|| pinnedPath.startsWith(target);
+				}
+				if (pinnedPath != null && (underTarget || !Files.exists(pinnedPath))) {
+					NotesMd.pinnedNote = null;
+					dev.sarik.notesmd.gui.PinnedNoteHud.clearCachedState();
+				}
+			}
+			rebuildIndexOnly();
+			NotesMd.syncWatcherRoots();
 		}
-		if (!deleteFolderUnder(rootCanon, normalized, trashVault)) {
-			return false;
-		}
-		if (NotesMd.pinnedNote != null && NotesMd.pinnedNote.getDiskPath() != null
-				&& NotesMd.pinnedNote.getDiskPath().startsWith(targetCanon)) {
-			NotesMd.pinnedNote = null;
-			dev.sarik.notesmd.gui.PinnedNoteHud.clearCachedState();
-		}
-		rebuildIndexOnly();
-		NotesMd.syncWatcherRoots();
-		return true;
 	}
 
 	/**

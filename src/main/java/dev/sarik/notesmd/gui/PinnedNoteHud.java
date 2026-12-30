@@ -34,6 +34,7 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.ChatScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
 
 /**
@@ -72,7 +73,6 @@ public final class PinnedNoteHud {
 	private static final int UNPIN_DIM = 0x66C8CDD6;
 	private static final int UNPIN_COLOR = 0xFFC8CDD6;
 	private static final int UNPIN_HOVER = 0xFFFF7B72;
-	private static final String UNPIN_LABEL = "Unpin";
 
 	// SDL3 system cursor ids. org.lwjgl.sdl.SDLMouse is not on this project's compile classpath.
 	private static final int SDL_SYSTEM_CURSOR_NWSE_RESIZE = 5;
@@ -259,7 +259,7 @@ public final class PinnedNoteHud {
 		gui.outline(ox1, oy1, ox2 - ox1, oy2 - oy1, BORDER_PLAYING);
 		gui.fill(ox1 + 1, oy1 + HEADER_HEIGHT + 1, ox2 - 1, oy1 + HEADER_HEIGHT + 2, DIVIDER_COLOR);
 
-		int unpinReserve = mc.gui.screen() instanceof ChatScreen ? mc.font.width(UNPIN_LABEL) + 8 : 0;
+		int unpinReserve = mc.gui.screen() instanceof ChatScreen ? mc.font.width(unpinLabel()) + 8 : 0;
 		GuiDraw.drawEllipsizedText(gui, mc.font, title(note), renderX, oy1 + 4, Math.max(16, renderWidth - unpinReserve), 0xFFFFFFFF, true);
 
 		MarkdownRenderer.renderHud(gui, mc.font, doc, renderX, renderY, renderWidth, renderHeight, scrollY, diagramScrollX,
@@ -303,6 +303,10 @@ public final class PinnedNoteHud {
 		return note.getTitle() != null && !note.getTitle().isEmpty() ? note.getTitle() : "Note";
 	}
 
+	private static String unpinLabel() {
+		return Component.translatable("notes_md.unpin").getString();
+	}
+
 	/** Draws the progressively revealed resize handles, the size label and the cursor on top of the chat screen. */
 	private static void afterChatExtract(Screen screen, GuiGraphicsExtractor gui, int mouseX, int mouseY, float partialTick) {
 		if (!visible) {
@@ -323,8 +327,9 @@ public final class PinnedNoteHud {
 		}
 
 		Minecraft mc = Minecraft.getInstance();
-		int unpinX = boxX + boxW - mc.font.width(UNPIN_LABEL);
-		gui.text(mc.font, UNPIN_LABEL, unpinX, oy1 + 4, overUnpin ? UNPIN_HOVER : over ? UNPIN_COLOR : UNPIN_DIM, true);
+		String unpin = unpinLabel();
+		int unpinX = boxX + boxW - mc.font.width(unpin);
+		gui.text(mc.font, unpin, unpinX, oy1 + 4, overUnpin ? UNPIN_HOVER : over ? UNPIN_COLOR : UNPIN_DIM, true);
 
 		if (over) {
 			for (Handle handle : Handle.values()) {
@@ -633,7 +638,7 @@ public final class PinnedNoteHud {
 			int max = Math.max(min, Math.min(Mth.floor(screenW * MAX_FIT_WIDTH_SCALE), maxWidthPx(screenW)));
 			RenderedDocument wide = note.getOrBuildHudDocument(mc.font, max);
 			if (wide != null) {
-				int titleWidth = mc.font.width(title(note)) + mc.font.width(UNPIN_LABEL) + 8;
+				int titleWidth = mc.font.width(title(note)) + mc.font.width(unpinLabel()) + 8;
 				int width = Math.max(titleWidth, naturalWidth(wide, max));
 				setWidthScale(NoteGeometry.dragScale(width, screenW, min, max));
 			}
@@ -733,7 +738,8 @@ public final class PinnedNoteHud {
 	}
 
 	private static boolean onRelease(Screen screen, MouseButtonEvent event) {
-		if (drag == Drag.NONE) {
+		// Releasing another button does not end a drag held with the left one
+		if (drag == Drag.NONE || event.button() != InputConstants.MOUSE_BUTTON_LEFT) {
 			return true;
 		}
 		endDrag();
@@ -815,7 +821,7 @@ public final class PinnedNoteHud {
 	}
 
 	private static boolean onUnpin(double mx, double my) {
-		int unpinW = Minecraft.getInstance().font.width(UNPIN_LABEL);
+		int unpinW = Minecraft.getInstance().font.width(unpinLabel());
 		int unpinX = boxX + boxW - unpinW;
 		int unpinY = boxY - PAD - HEADER_HEIGHT + 3;
 		return mx >= unpinX - 2 && mx < unpinX + unpinW + 2 && my >= unpinY && my < unpinY + HEADER_HEIGHT;

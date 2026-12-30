@@ -357,4 +357,84 @@ class MarkdownParserTest {
 		assertTrue(out.contains("\u2003"), "expected wide em-space for \\quad, got <" + out + ">");
 	}
 
+	@Test
+	void fencedCodeBlockWithBlankLineInsideListDoesNotSwallowLaterBlocks() {
+		String md = """
+				- First item
+				  ```java
+				  int a = 1;
+
+				  int b = 2;
+				  ```
+
+				## After List
+
+				Normal paragraph.
+				""";
+		ParsedDocument doc = MarkdownParser.parse(md);
+		assertEquals(3, doc.blocks().size());
+		MdBlock.ListBlock list = assertInstanceOf(MdBlock.ListBlock.class, doc.blocks().get(0));
+		assertEquals(1, list.items().size());
+		MdBlock.CodeBlock code = assertInstanceOf(MdBlock.CodeBlock.class, list.items().get(0).children().get(0));
+		assertEquals("java", code.language());
+		assertEquals("int a = 1;\n\nint b = 2;", code.code());
+		MdBlock.Heading heading = assertInstanceOf(MdBlock.Heading.class, doc.blocks().get(1));
+		assertEquals("After List", heading.plainText());
+		MdBlock.Paragraph para = assertInstanceOf(MdBlock.Paragraph.class, doc.blocks().get(2));
+		assertEquals("Normal paragraph.", InlineSpan.toPlainText(para.inlines()));
+	}
+
+	@Test
+	void detailsPreservesInlineBodyAfterSummaryAndHandlesNesting() {
+		String single = "<details><summary>Title</summary>Inline body</details>";
+		ParsedDocument singleDoc = MarkdownParser.parse(single);
+		assertEquals(1, singleDoc.blocks().size());
+		MdBlock.Details sd = assertInstanceOf(MdBlock.Details.class, singleDoc.blocks().get(0));
+		assertEquals("Title", sd.summary());
+		assertEquals(1, sd.children().size());
+		MdBlock.Paragraph sp = assertInstanceOf(MdBlock.Paragraph.class, sd.children().get(0));
+		assertEquals("Inline body", InlineSpan.toPlainText(sp.inlines()));
+
+		String nested = """
+				<details>
+				<summary>Outer</summary>
+				<details>
+				<summary>Inner</summary>
+				Inner body
+				</details>
+				Outer tail
+				</details>
+				""";
+		ParsedDocument nestedDoc = MarkdownParser.parse(nested);
+		assertEquals(1, nestedDoc.blocks().size());
+		MdBlock.Details outer = assertInstanceOf(MdBlock.Details.class, nestedDoc.blocks().get(0));
+		assertEquals("Outer", outer.summary());
+		assertEquals(2, outer.children().size());
+		MdBlock.Details inner = assertInstanceOf(MdBlock.Details.class, outer.children().get(0));
+		assertEquals("Inner", inner.summary());
+		assertEquals("Inner body", InlineSpan.toPlainText(assertInstanceOf(MdBlock.Paragraph.class, inner.children().get(0)).inlines()));
+		assertEquals("Outer tail", InlineSpan.toPlainText(assertInstanceOf(MdBlock.Paragraph.class, outer.children().get(1)).inlines()));
+	}
+
+	@Test
+	void longUnpunctuatedRunAfterAngleBracketDoesNotOverflowStack() {
+		String withoutClose = "<word" + " a".repeat(2500);
+		assertDoesNotThrow(() -> MarkdownParser.parse(withoutClose));
+		assertDoesNotThrow(() -> InlineScanner.scan(withoutClose, Map.of()));
+
+		String withClose = withoutClose + ">";
+		assertDoesNotThrow(() -> MarkdownParser.parse(withClose));
+		assertDoesNotThrow(() -> InlineScanner.scan(withClose, Map.of()));
+	}
+
+	@Test
+	void manyUnclosedEmphasisMarkersParseQuickly() {
+		String input = "*a ".repeat(20_000);
+		long start = System.nanoTime();
+		List<InlineSpan> spans = InlineScanner.scan(input, Map.of());
+		long elapsedMs = (System.nanoTime() - start) / 1_000_000L;
+		assertEquals(input, InlineSpan.toPlainText(spans));
+		assertTrue(elapsedMs < 2000L, "unclosed markers took too long: " + elapsedMs + " ms");
+	}
+
 }

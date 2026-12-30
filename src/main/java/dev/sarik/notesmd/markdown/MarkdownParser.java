@@ -386,35 +386,75 @@ public final class MarkdownParser {
 					String summary = "Details";
 					List<String> inner = new ArrayList<>();
 					int innerStartLine = -1;
+					int[] depth = { 1 };
+					boolean closedOnSameLine = false;
 					String remainder = trimmed.substring(closeTagIdx + 1).trim();
 					if (!remainder.isEmpty()) {
-						String extracted = extractSummaryFromLine(remainder);
-						if (extracted != null) {
-							summary = extracted;
-						} else if (!remainder.toLowerCase(Locale.ROOT).equals("</details>")) {
-							innerStartLine = i;
-							inner.add(remainder);
+						SummarySplit split = splitSummaryLine(remainder);
+						String bodyCandidate;
+						if (split != null) {
+							summary = split.summary;
+							bodyCandidate = split.after;
+						} else {
+							bodyCandidate = remainder;
+						}
+						if (!bodyCandidate.isEmpty()) {
+							int closeAt = scanDetailsTags(bodyCandidate, depth);
+							if (closeAt >= 0) {
+								closedOnSameLine = true;
+								String beforeClose = bodyCandidate.substring(0, closeAt).trim();
+								if (!beforeClose.isEmpty()) {
+									innerStartLine = i;
+									inner.add(beforeClose);
+								}
+							} else {
+								innerStartLine = i;
+								inner.add(bodyCandidate);
+							}
 						}
 					}
-					boolean closedOnSameLine = trimmed.toLowerCase(Locale.ROOT).contains("</details>");
 					if (!closedOnSameLine) {
 						while (j < end) {
 							String jl = lines[j];
 							String jt = jl.trim();
-							String jLower = jt.toLowerCase(Locale.ROOT);
-							if (jLower.startsWith("</details")) {
+							if (inner.isEmpty() && depth[0] == 1) {
+								SummarySplit split = splitSummaryLine(jt);
+								if (split != null) {
+									summary = split.summary;
+									if (!split.after.isEmpty()) {
+										int closeAt = scanDetailsTags(split.after, depth);
+										if (closeAt >= 0) {
+											String beforeClose = split.after.substring(0, closeAt).trim();
+											if (!beforeClose.isEmpty()) {
+												innerStartLine = j;
+												inner.add(beforeClose);
+											}
+											j++;
+											break;
+										}
+										innerStartLine = j;
+										inner.add(split.after);
+									}
+									j++;
+									continue;
+								}
+							}
+							int closeAt = scanDetailsTags(jl, depth);
+							if (closeAt >= 0) {
+								String beforeClose = jl.substring(0, closeAt).trim();
+								if (!beforeClose.isEmpty()) {
+									if (innerStartLine < 0) {
+										innerStartLine = j;
+									}
+									inner.add(beforeClose);
+								}
 								j++;
 								break;
 							}
-							String sum = extractSummaryFromLine(jt);
-							if (sum != null && inner.isEmpty()) {
-								summary = sum;
-							} else {
-								if (innerStartLine < 0) {
-									innerStartLine = j;
-								}
-								inner.add(jl);
+							if (innerStartLine < 0) {
+								innerStartLine = j;
 							}
+							inner.add(jl);
 							j++;
 						}
 					}
@@ -605,10 +645,21 @@ public final class MarkdownParser {
 
 			StringBuilder itemText = new StringBuilder(rest);
 			List<String> nestedLines = new ArrayList<>();
+			char inFenceChar = 0;
+			int inFenceLen = 0;
 			int j = i + 1;
 			while (j < end && (consumed == null || !consumed[j])) {
 				String jl = lines[j];
 				String jt = jl.trim();
+				if (inFenceChar != 0) {
+					nestedLines.add(stripIndent(jl, baseIndent + 2));
+					if (isFenceClose(jt, inFenceChar, inFenceLen)) {
+						inFenceChar = 0;
+						inFenceLen = 0;
+					}
+					j++;
+					continue;
+				}
 				if (jt.isEmpty()) {
 					break;
 				}
@@ -622,7 +673,12 @@ public final class MarkdownParser {
 					nestedLines.add(stripIndent(jl, baseIndent + 2));
 					j++;
 				} else if (ind >= baseIndent + 2) {
-					if (!nestedLines.isEmpty() || jt.startsWith(">") || matchFenceOpen(jt) != null) {
+					FenceOpen fence = matchFenceOpen(jt);
+					if (fence != null) {
+						inFenceChar = fence.fenceChar;
+						inFenceLen = fence.fenceLen;
+						nestedLines.add(stripIndent(jl, baseIndent + 2));
+					} else if (!nestedLines.isEmpty() || jt.startsWith(">")) {
 						nestedLines.add(stripIndent(jl, baseIndent + 2));
 					} else {
 						itemText.append(' ').append(jt);
@@ -980,17 +1036,63 @@ public final class MarkdownParser {
 		return true;
 	}
 
-	private static String extractSummaryFromLine(String trimmed) {
+	private record SummarySplit(String summary, String after) {
+	}
+
+	private static SummarySplit splitSummaryLine(String trimmed) {
 		String lower = trimmed.toLowerCase(Locale.ROOT);
 		int open = lower.indexOf("<summary>");
 		if (open < 0) {
 			return null;
 		}
 		int close = lower.indexOf("</summary>", open + 9);
-		if (close > open + 9) {
-			return trimmed.substring(open + 9, close).trim();
+		if (close >= open + 9) {
+			return new SummarySplit(trimmed.substring(open + 9, close).trim(), trimmed.substring(close + 10).trim());
 		}
-		return trimmed.substring(open + 9).trim();
+		return new SummarySplit(trimmed.substring(open + 9).trim(), "");
+	}
+
+	/** Scans <details> open/close tags on a line, updating depth[0]. Returns the index of the closing </details if depth reaches 0. */
+	private static int scanDetailsTags(String line, int[] depth) {
+		String lower = line.toLowerCase(Locale.ROOT);
+		int pos = 0;
+		while (pos < lower.length()) {
+			int open = findDetailsTag(lower, "<details", pos);
+			int close = findDetailsTag(lower, "</details", pos);
+			if (open < 0 && close < 0) {
+				return -1;
+			}
+			if (open >= 0 && (close < 0 || open < close)) {
+				depth[0]++;
+				int gt = lower.indexOf('>', open + 8);
+				pos = gt >= 0 ? gt + 1 : open + 8;
+			} else {
+				depth[0]--;
+				if (depth[0] == 0) {
+					return close;
+				}
+				int gt = lower.indexOf('>', close + 9);
+				pos = gt >= 0 ? gt + 1 : close + 9;
+			}
+		}
+		return -1;
+	}
+
+	private static int findDetailsTag(String lower, String tag, int from) {
+		int idx = from;
+		int len = tag.length();
+		while (idx < lower.length()) {
+			int pos = lower.indexOf(tag, idx);
+			if (pos < 0) {
+				return -1;
+			}
+			int after = pos + len;
+			if (after >= lower.length() || lower.charAt(after) == '>' || Character.isWhitespace(lower.charAt(after))) {
+				return pos;
+			}
+			idx = pos + 1;
+		}
+		return -1;
 	}
 
 	private static int leadingSpaces(String line) {
