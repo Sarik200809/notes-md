@@ -8,6 +8,7 @@ import dev.sarik.notesmd.util.NotesToast;
 import dev.sarik.notesmd.util.WorldTextUtils;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.resources.language.I18n;
@@ -64,7 +65,9 @@ public class NoteEditScreen extends Screen {
 		super(Component.translatable(note == null || note.getDiskPath() == null ? "notes_md.newNote" : "notes_md.editNote"));
 		this.parent = parent;
 		if (note == null) {
-			NoteScope scope = NoteScope.hasValidWorldScope() ? NoteScope.currentWorldScope() : NoteScope.GLOBAL;
+			NoteScope scope = NoteScope.isVaultActive() || !NoteScope.hasValidWorldScope()
+					? NoteScope.GLOBAL
+					: NoteScope.currentWorldScope();
 			this.note = new Note("New Note", "", scope);
 		} else {
 			this.note = note;
@@ -199,8 +202,12 @@ public class NoteEditScreen extends Screen {
 
 	private void updateScopeButton() {
 		boolean global = draftScope == NoteScope.GLOBAL;
-		scopeButton.setMessage(Component.translatable("notes_md.global").append(": ")
+		boolean vaultActive = NoteScope.isVaultActive();
+		String labelKey = vaultActive ? "notes_md.saveToObsidian" : "notes_md.global";
+		String tooltipKey = vaultActive ? "notes_md.saveToObsidian.tooltip" : "notes_md.global.tooltip";
+		scopeButton.setMessage(Component.translatable(labelKey).append(": ")
 				.append(Component.translatable(global ? "notes_md.on" : "notes_md.off")));
+		scopeButton.setTooltip(Tooltip.create(Component.translatable(tooltipKey)));
 		scopeButton.active = !global || NoteScope.hasValidWorldScope();
 	}
 

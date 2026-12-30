@@ -127,6 +127,7 @@ class ModResourcesTest {
 				"notes_md.cancel", "notes_md.confirm", "notes_md.md.properties", "notes_md.md.toggleTask",
 				"notes_md.md.createNote", "notes_md.md.imageNotFound", "notes_md.md.embedNotFound",
 				"notes_md.md.imagePlaceholder", "notes_md.md.imageLoading", "notes_md.md.imageFailed",
+				"notes_md.saveToObsidian", "notes_md.saveToObsidian.tooltip", "notes_md.global.tooltip",
 				"notes_md.md.footnote", "key.category.notes_md.keys", "key.notes_md.open",
 				"modmenu.summaryTranslation.notes_md", "modmenu.descriptionTranslation.notes_md");
 		for (String key : required) {

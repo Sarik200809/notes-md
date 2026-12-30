@@ -85,13 +85,24 @@ public class NotesClientGameTest implements FabricClientGameTest {
 		return context.computeOnClient(mc -> note.getRawText());
 	}
 
+	private String scopeButtonLabel() {
+		return context.computeOnClient(mc -> NoteScope.isVaultActive()) ? "Obsidian" : "Global";
+	}
+
+	private void ensureGlobalScope() {
+		String label = scopeButtonLabel();
+		String current = t.buttonLabel(label);
+		if (current != null && current.endsWith("Off")) {
+			t.click(label);
+		}
+	}
+
 	// Everyday use
 
 	private void createNote() throws IOException {
 		t.open(() -> new NoteListScreen(null));
 		t.click("New");
-		// A new note belongs to the current world unless Global is turned on
-		t.click("Global");
+		ensureGlobalScope();
 		t.clickTitleField();
 		t.type(" one");
 		context.runOnClient(mc -> mc.gui.screen().setFocused(mc.gui.screen().children().get(1)));
@@ -309,7 +320,7 @@ public class NotesClientGameTest implements FabricClientGameTest {
 		makeVault("{\"newFileLocation\": \"folder\", \"newFileFolderPath\": \"Inbox\"}");
 		t.open(() -> new NoteListScreen(null));
 		t.click("New");
-		t.click("Global");
+		ensureGlobalScope();
 		t.clickTitleField();
 		t.type(" v1.2");
 		t.screenshot("editor-new-note-in-vault");
@@ -393,10 +404,11 @@ public class NotesClientGameTest implements FabricClientGameTest {
 	private void globalToggleKeepsSubfolder() throws IOException {
 		Path file = t.write("Farms/Wheat.md", "seeds");
 		openEditor(file);
-		checkEquals("Global: On", t.buttonLabel("Global"), "scope button");
-		t.click("Global");
-		checkEquals("Global: Off", t.buttonLabel("Global"), "scope button");
-		t.click("Global");
+		String scopeLabel = scopeButtonLabel();
+		checkEquals(scopeLabel + ": On", t.buttonLabel(scopeLabel), "scope button");
+		t.click(scopeLabel);
+		checkEquals(scopeLabel + ": Off", t.buttonLabel(scopeLabel), "scope button");
+		t.click(scopeLabel);
 		t.click("Save");
 		checkEquals(List.of("Farms/Wheat.md"), t.vaultFiles(), "files after switching Global off and on");
 	}
@@ -405,8 +417,8 @@ public class NotesClientGameTest implements FabricClientGameTest {
 		Path file = t.write("Twin.md", "markdown twin");
 		t.write("Twin.txt", "text twin");
 		openEditor(file);
-		t.click("Global");
-		t.click("Global");
+		t.click(scopeButtonLabel());
+		t.click(scopeButtonLabel());
 		t.click("Save");
 		checkEquals(List.of("Twin.md", "Twin.txt"), t.vaultFiles(), "files after Save");
 	}
