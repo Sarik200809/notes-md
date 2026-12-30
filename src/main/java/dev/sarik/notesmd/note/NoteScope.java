@@ -58,6 +58,7 @@ public enum NoteScope {
 	};
 
 	private static String lastWarnedVaultPath;
+	private static String lastWarnedVaultSubfolder;
 	private static Path cachedAttachmentsRoot;
 	private static long cachedAttachmentsRev = -1L;
 
@@ -90,8 +91,8 @@ public enum NoteScope {
 		return StoragePaths.ensureDirectory(new File(StoragePaths.notesRootDir(), folderName));
 	}
 
-	/** Canonical path of the active Obsidian vault / Markdown folder, or null if inactive or missing. */
-	public static Path vaultRoot() {
+	/** Canonical path of the configured Obsidian vault / Markdown folder without applying {@link NotesConfig#vaultSubfolder}. */
+	public static Path baseVaultRoot() {
 		String configured = NotesConfig.vaultPath;
 		if (configured == null || configured.isBlank()) {
 			lastWarnedVaultPath = null;
@@ -107,6 +108,60 @@ public enum NoteScope {
 			NotesMd.LOGGER.warn("Configured vaultPath '{}' does not exist or is not a directory; falling back to notes/global.", configured);
 		}
 		return null;
+	}
+
+	/** Canonical path of the active Obsidian vault / Markdown folder (scoped to {@link NotesConfig#vaultSubfolder} if set), or null if inactive or missing. */
+	public static Path vaultRoot() {
+		Path base = baseVaultRoot();
+		if (base == null) {
+			lastWarnedVaultSubfolder = null;
+			return null;
+		}
+		String subfolder = NotesConfig.vaultSubfolder;
+		if (subfolder == null || subfolder.isBlank()) {
+			lastWarnedVaultSubfolder = null;
+			return base;
+		}
+		Path sub = Obsidian.folderInside(base, subfolder);
+		if (sub != null && Files.isDirectory(sub)) {
+			lastWarnedVaultSubfolder = null;
+			return StoragePaths.canonicalize(sub);
+		}
+		String warningKey = base + "\n" + subfolder;
+		if (!warningKey.equals(lastWarnedVaultSubfolder)) {
+			lastWarnedVaultSubfolder = warningKey;
+			NotesMd.LOGGER.warn("Configured vaultSubfolder '{}' does not exist inside '{}'; falling back to notes/global.", subfolder, base);
+		}
+		return null;
+	}
+
+	public static boolean isVaultSubfolderMissing() {
+		return baseVaultRoot() != null
+				&& NotesConfig.vaultSubfolder != null
+				&& !NotesConfig.vaultSubfolder.isBlank()
+				&& vaultRoot() == null;
+	}
+
+	/**
+	 * Resolves {@code relativeFolder} safely inside {@code scope}'s root directory.
+	 * Returns {@code scope.currentSaveDirectory()} when {@code relativeFolder} is null or blank,
+	 * or {@code null} if {@code relativeFolder} is invalid (traversal or hidden dot-folder).
+	 */
+	public static File folderInScope(NoteScope scope, String relativeFolder) {
+		NoteScope resolvedScope = scope != null ? scope : GLOBAL;
+		File rootDir = resolvedScope.currentSaveDirectory();
+		if (rootDir == null) {
+			return null;
+		}
+		if (relativeFolder == null || relativeFolder.isBlank()) {
+			return rootDir;
+		}
+		Path rootPath = StoragePaths.canonicalize(rootDir.toPath());
+		if (rootPath == null) {
+			return null;
+		}
+		Path resolved = Obsidian.folderInside(rootPath, relativeFolder);
+		return resolved != null ? resolved.toFile() : null;
 	}
 
 	/**

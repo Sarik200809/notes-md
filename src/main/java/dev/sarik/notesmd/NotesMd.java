@@ -187,7 +187,7 @@ public final class NotesMd implements ClientModInitializer {
 		}
 		File globalDir = NoteScope.GLOBAL.currentSaveDirectory();
 		Path globalRoot = globalDir != null ? globalDir.toPath() : null;
-		boolean recursiveGlobal = NoteScope.isVaultActive();
+		boolean recursiveGlobal = true;
 
 		Path scopeRoot = null;
 		if (NoteScope.hasValidWorldScope()) {
@@ -265,7 +265,7 @@ public final class NotesMd implements ClientModInitializer {
 	}
 
 	private static String configuredFolders() {
-		return NotesConfig.vaultPath + "\n" + NotesConfig.attachmentsPath;
+		return NotesConfig.vaultPath + "\n" + NotesConfig.vaultSubfolder + "\n" + NotesConfig.attachmentsPath;
 	}
 
 	private static Collection<Path> collectActiveWatchedPaths() {

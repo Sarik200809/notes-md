@@ -241,6 +241,33 @@ public final class Obsidian {
 	}
 
 	/**
+	 * Lists immediate non-hidden child directories inside {@code root}, sorted case-insensitively A–Z,
+	 * capped at {@code maxResults}. Returns an empty list if {@code root} is null, missing, or unreadable.
+	 */
+	public static List<String> listSubfolders(Path root, int maxResults) {
+		if (root == null || maxResults <= 0 || !Files.isDirectory(root)) {
+			return List.of();
+		}
+		List<String> folders = new ArrayList<>();
+		try (var stream = Files.list(root)) {
+			stream.forEach(entry -> {
+				Path name = entry.getFileName();
+				if (name == null) {
+					return;
+				}
+				String dirName = name.toString();
+				if (!StoragePaths.isHiddenOrSystemDir(dirName) && Files.isDirectory(entry)) {
+					folders.add(dirName);
+				}
+			});
+		} catch (IOException e) {
+			return List.of();
+		}
+		folders.sort(String.CASE_INSENSITIVE_ORDER);
+		return folders.size() > maxResults ? new ArrayList<>(folders.subList(0, maxResults)) : folders;
+	}
+
+	/**
 	 * Resolves a folder written relative to another one. Null if it leads outside of it, or into a
 	 * hidden folder, where the game would not show its notes.
 	 */

@@ -182,7 +182,7 @@ public class NotesWatcher {
 				}
 			}
 			if (this.scopeRoot != null && Files.isDirectory(this.scopeRoot)) {
-				desiredDirs.add(this.scopeRoot);
+				collectNonDotDirs(this.scopeRoot, desiredDirs);
 			}
 			if (this.attachmentsRoot != null && Files.isDirectory(this.attachmentsRoot)) {
 				collectNonDotDirs(this.attachmentsRoot, desiredDirs);
@@ -467,6 +467,10 @@ public class NotesWatcher {
 		if (recursiveGlobal && g != null && child.startsWith(g)) {
 			return g;
 		}
+		Path s = this.scopeRoot;
+		if (s != null && child.startsWith(s)) {
+			return s;
+		}
 		Path a = this.attachmentsRoot;
 		if (a != null && child.startsWith(a)) {
 			return a;
@@ -573,7 +577,7 @@ public class NotesWatcher {
 			return true;
 		}
 		Path s = this.scopeRoot;
-		return s != null && dir.equals(s);
+		return s != null && (dir.equals(s) || dir.startsWith(s));
 	}
 
 	private boolean registerDirLocked(Path dir) {

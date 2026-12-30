@@ -21,6 +21,7 @@ import dev.sarik.notesmd.note.Obsidian;
 import dev.sarik.notesmd.note.Obsidian.FolderCheck;
 import dev.sarik.notesmd.note.Obsidian.FolderKind;
 import dev.sarik.notesmd.note.NoteScope;
+import dev.sarik.notesmd.util.StoragePaths;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.EditBox;
@@ -78,11 +79,14 @@ public class NotesConfigScreen extends Screen {
 	private GlassTabButton[] tabButtons;
 	private SettingsList list;
 	private EditBox vaultField;
+	private EditBox subfolderField;
 	private Component error;
 	private int titlePillRight;
 	private int topButtonsLeft;
 
 	private FolderCheck vaultCheck;
+	private List<String> vaultSubfolders = List.of();
+	private Component subfolderText;
 	private Component newNotesText;
 	private Component attachmentsText;
 	private int ticksUntilCheck;
@@ -210,6 +214,21 @@ public class NotesConfigScreen extends Screen {
 				() -> text("disconnect.button"), () -> !draft.vaultPath.isEmpty(), () -> setVaultPath("")));
 
 		list.addHeading(text("insideVault"));
+		Component subfolderLabel = label("vaultSubfolder");
+		subfolderField = textBox(subfolderLabel, list.wideControlWidth(), 256, draft.vaultSubfolder, text -> {
+			draft.vaultSubfolder = text.trim();
+			ticksUntilCheck = CHECK_DELAY_TICKS;
+		});
+		list.addWide(subfolderLabel, () -> subfolderText, subfolderField);
+		Component pickFolderLabel = label("vaultSubfolder.pick");
+		list.add(pickFolderLabel, description("vaultSubfolder.pick"), new SettingButton(
+				list.controlWidth(),
+				pickFolderLabel,
+				() -> draft.vaultSubfolder.isEmpty()
+						? text("vaultSubfolder.wholeVault")
+						: Component.literal(shortenedSubfolder(draft.vaultSubfolder, list.controlWidth() - 10)),
+				() -> isVaultUsable() && !vaultSubfolders.isEmpty(),
+				this::cycleSubfolder));
 		Component newNotesLabel = label("newNoteFolder");
 		list.addWide(newNotesLabel, () -> newNotesText, textBox(newNotesLabel, list.wideControlWidth(), 256, draft.newNoteFolder, text -> {
 			draft.newNoteFolder = text.trim();
@@ -338,25 +357,85 @@ public class NotesConfigScreen extends Screen {
 		return text;
 	}
 
+	private String shortenedSubfolder(String name, int maxWidth) {
+		if (font.width(name) <= maxWidth) {
+			return name;
+		}
+		return font.plainSubstrByWidth(name, Math.max(8, maxWidth - font.width("..."))) + "...";
+	}
+
+	private static String normalizeSubfolderText(String text) {
+		if (text == null) {
+			return "";
+		}
+		return text.trim().replace('\\', '/').replaceAll("^/+|/+$", "");
+	}
+
 	private void setVaultPath(String path) {
+		draft.vaultSubfolder = "";
+		if (subfolderField != null) {
+			subfolderField.setValue("");
+		}
 		vaultField.setValue(path);
 		checkFolders();
 		refreshRows();
+	}
+
+	private void cycleSubfolder() {
+		if (vaultSubfolders.isEmpty()) {
+			return;
+		}
+		String current = normalizeSubfolderText(draft.vaultSubfolder);
+		int idx = vaultSubfolders.indexOf(current);
+		String next;
+		if (current.isEmpty()) {
+			next = vaultSubfolders.getFirst();
+		} else if (idx >= 0 && idx + 1 < vaultSubfolders.size()) {
+			next = vaultSubfolders.get(idx + 1);
+		} else {
+			next = "";
+		}
+		draft.vaultSubfolder = next;
+		if (subfolderField != null) {
+			subfolderField.setValue(next);
+		}
+		checkFolders();
+		refreshRows();
+	}
+
+	private Path effectiveVaultRoot() {
+		if (!isVaultUsable()) {
+			return null;
+		}
+		Path base = vaultCheck.folder();
+		if (draft.vaultSubfolder.isEmpty()) {
+			return base;
+		}
+		Path sub = Obsidian.folderInside(base, draft.vaultSubfolder);
+		return sub != null && Files.isDirectory(sub) ? StoragePaths.canonicalize(sub) : null;
 	}
 
 	/** Looks at the entered folders and prepares the texts about them. */
 	private void checkFolders() {
 		ticksUntilCheck = 0;
 		vaultCheck = Obsidian.check(draft.vaultPath);
-		Path root = isVaultUsable() ? vaultCheck.folder() : null;
+		Path baseRoot = isVaultUsable() ? vaultCheck.folder() : null;
+		vaultSubfolders = baseRoot != null ? Obsidian.listSubfolders(baseRoot, 12) : List.of();
+		Path effectiveRoot = effectiveVaultRoot();
 
-		if (root == null) {
+		if (baseRoot != null && !draft.vaultSubfolder.isEmpty() && effectiveRoot == null) {
+			subfolderText = text("vaultSubfolder.missing").withColor(RED);
+		} else {
+			subfolderText = text("vaultSubfolder.description");
+		}
+
+		if (effectiveRoot == null) {
 			newNotesText = text("newNoteFolder.noVault");
 		} else if (!draft.newNoteFolder.isEmpty()) {
-			newNotesText = Obsidian.folderInside(root, draft.newNoteFolder) != null
+			newNotesText = Obsidian.folderInside(effectiveRoot, draft.newNoteFolder) != null
 					? text("newNoteFolder.description") : text("newNoteFolder.invalid").withColor(RED);
 		} else {
-			Path folder = root.relativize(Obsidian.newNoteFolder(root, "", null));
+			Path folder = effectiveRoot.relativize(Obsidian.newNoteFolder(effectiveRoot, "", null));
 			newNotesText = folder.toString().isEmpty() ? text("newNoteFolder.top") : text("newNoteFolder.auto", folder.toString());
 		}
 
@@ -401,11 +480,16 @@ public class NotesConfigScreen extends Screen {
 				default -> text("vault.none.description");
 			};
 		}
-		if (!vaultCheck.folder().equals(NoteScope.vaultRoot())) {
+		Path effectiveRoot = effectiveVaultRoot();
+		if (effectiveRoot == null) {
+			return text("vaultSubfolder.missing").withColor(RED);
+		}
+		if (!effectiveRoot.equals(NoteScope.vaultRoot())) {
 			return text("vault.unsaved").withColor(YELLOW);
 		}
-		MutableComponent count = text("vault.count", NoteIndex.INSTANCE.noteCount(vaultCheck.folder()));
-		return vaultCheck.kind() == FolderKind.INSIDE_VAULT ? count.append(" ").append(text("vault.inside.description")) : count;
+		MutableComponent count = text("vault.count", NoteIndex.INSTANCE.noteCount(effectiveRoot));
+		boolean insideVault = vaultCheck.kind() == FolderKind.INSIDE_VAULT || !draft.vaultSubfolder.isEmpty();
+		return insideVault ? count.append(" ").append(text("vault.inside.description")) : count;
 	}
 
 	// Saving and leaving
@@ -422,6 +506,7 @@ public class NotesConfigScreen extends Screen {
 			}
 			case OBSIDIAN -> {
 				draft.vaultPath = defaults.vaultPath;
+				draft.vaultSubfolder = defaults.vaultSubfolder;
 				draft.newNoteFolder = defaults.newNoteFolder;
 				draft.attachmentsPath = defaults.attachmentsPath;
 			}
@@ -460,7 +545,15 @@ public class NotesConfigScreen extends Screen {
 			showError(Tab.OBSIDIAN, "error.vaultPath");
 			return;
 		}
-		if (isVaultUsable() && !draft.newNoteFolder.isEmpty() && Obsidian.folderInside(vaultCheck.folder(), draft.newNoteFolder) == null) {
+		if (isVaultUsable() && !draft.vaultSubfolder.isEmpty()) {
+			Path sub = Obsidian.folderInside(vaultCheck.folder(), draft.vaultSubfolder);
+			if (sub == null || !Files.isDirectory(sub)) {
+				showError(Tab.OBSIDIAN, "error.vaultSubfolder");
+				return;
+			}
+		}
+		Path effectiveRoot = effectiveVaultRoot();
+		if (effectiveRoot != null && !draft.newNoteFolder.isEmpty() && Obsidian.folderInside(effectiveRoot, draft.newNoteFolder) == null) {
 			showError(Tab.OBSIDIAN, "error.newNoteFolder");
 			return;
 		}

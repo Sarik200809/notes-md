@@ -595,6 +595,18 @@ public class Note {
 	 * write succeeds. Prevents live HUD/viewer corruption if saving fails or is cancelled.
 	 */
 	public boolean saveDraft(String newTitle, String newText, NoteScope newScope) {
+		return saveDraft(newTitle, newText, newScope, null);
+	}
+
+	/**
+	 * Saves draft edits (title, body, scope, and optional target folder) without mutating this Note
+	 * in-place unless the disk write succeeds. Prevents live HUD/viewer corruption if saving fails
+	 * or is cancelled.
+	 *
+	 * @param targetRelativeFolder folder relative to the resolved scope root (empty for root),
+	 *                             or {@code null} to preserve the note's existing folder on the same scope
+	 */
+	public boolean saveDraft(String newTitle, String newText, NoteScope newScope, String targetRelativeFolder) {
 		ensureLoaded();
 		if (loadFailed) {
 			NotesMd.LOGGER.error("Not saving draft for {}: original file failed to load", diskFile);
@@ -603,7 +615,13 @@ public class Note {
 
 		NoteScope targetScope = newScope != null ? newScope : (this.scope != null ? this.scope : NoteScope.GLOBAL);
 		File targetDir;
-		if (diskFile != null && diskScope == targetScope) {
+		if (targetRelativeFolder != null) {
+			targetDir = NoteScope.folderInScope(targetScope, targetRelativeFolder);
+			if (targetDir == null) {
+				NotesMd.LOGGER.warn("Refusing to save draft for {}: invalid target folder '{}'", diskFile, targetRelativeFolder);
+				return false;
+			}
+		} else if (diskFile != null && diskScope == targetScope) {
 			targetDir = diskFile.getParentFile();
 		} else if (targetScope == this.scope && this.saveDir != null) {
 			targetDir = this.saveDir;
@@ -622,6 +640,9 @@ public class Note {
 
 		Path targetPath = targetFile.toPath();
 		try {
+			if (!Files.exists(targetDir.toPath())) {
+				Files.createDirectories(targetDir.toPath());
+			}
 			Path newCanon = StoragePaths.writeStringAtomic(targetPath, candidateText);
 			Path oldCanon = diskFile != null ? StoragePaths.canonicalize(diskFile.toPath()) : null;
 
@@ -841,6 +862,21 @@ public class Note {
 		}
 	}
 
+	/**
+	 * Creates an unsaved note titled "New Note" with empty text in {@code scope}, targeting
+	 * {@code relativeFolder} (or {@code scope.newNoteDirectory(null)} when null or blank).
+	 */
+	public static Note forNewNoteInFolder(NoteScope scope, String relativeFolder) {
+		NoteScope resolvedScope = scope != null ? scope : NoteScope.GLOBAL;
+		File dir = (relativeFolder == null || relativeFolder.isBlank())
+				? resolvedScope.newNoteDirectory(null)
+				: NoteScope.folderInScope(resolvedScope, relativeFolder);
+		if (dir == null) {
+			dir = resolvedScope.newNoteDirectory(null);
+		}
+		return new Note("New Note", "", resolvedScope, dir, NotesConfig.newNoteExtension);
+	}
+
 	public static Note forMissingLink(String link, Note from) {
 		NoteScope scope = from.scope != null ? from.scope : NoteScope.GLOBAL;
 		Path current = from.diskPath != null ? from.diskPath.getParent() : null;
@@ -968,7 +1004,7 @@ public class Note {
 	}
 
 	/**
-	 * Lists notes for the active world/server scope (flat) and Global scope (recursive if vault).
+	 * Lists notes recursively for both the active world/server scope and Global scope (vault or native).
 	 * Uses purely lazy metadata loading (no file contents read on list construction) and refreshes {@link NoteIndex}.
 	 */
 	public static List<Note> listCurrentNotes() {
@@ -1023,10 +1059,10 @@ public class Note {
 	private static List<IndexWalkRoot> rootsFromPaths(Path currentRoot, Path globalRoot, Path attachmentsRoot, boolean vault) {
 		List<IndexWalkRoot> roots = new ArrayList<>(3);
 		if (currentRoot != null && Files.isDirectory(currentRoot)) {
-			roots.add(new IndexWalkRoot(currentRoot, 1, false, false));
+			roots.add(new IndexWalkRoot(currentRoot, MAX_WALK_DEPTH, false, false));
 		}
 		if (globalRoot != null && Files.isDirectory(globalRoot)) {
-			roots.add(new IndexWalkRoot(globalRoot, vault ? MAX_WALK_DEPTH : 1, false, true));
+			roots.add(new IndexWalkRoot(globalRoot, MAX_WALK_DEPTH, false, true));
 		}
 		if (attachmentsRoot != null && Files.isDirectory(attachmentsRoot)
 				&& (globalRoot == null || !attachmentsRoot.startsWith(globalRoot))) {
@@ -1200,14 +1236,15 @@ public class Note {
 	}
 
 	private static String computeRelativeFolder(File dir, NoteScope scope) {
-		if (dir == null || scope != NoteScope.GLOBAL || !NoteScope.isVaultActive()) {
+		if (dir == null || scope == null) {
 			return "";
 		}
-		Path vault = NoteScope.vaultRoot();
-		if (vault == null) {
+		File scopeDir = scope.currentSaveDirectory();
+		if (scopeDir == null) {
 			return "";
 		}
-		return relativeFolderFrom(vault, StoragePaths.canonicalize(dir.toPath()));
+		Path root = StoragePaths.canonicalize(scopeDir.toPath());
+		return relativeFolderFrom(root, StoragePaths.canonicalize(dir.toPath()));
 	}
 
 	private static String relativeFolderFrom(Path root, Path dir) {

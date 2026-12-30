@@ -149,6 +149,22 @@ class ObsidianTest {
 	}
 
 	@Test
+	void listSubfoldersSortsCaseInsensitivelySkipsHiddenAndHandlesMissingDirs() throws Exception {
+		Path vault = vault("SubList", null);
+		Files.createDirectories(vault.resolve(".trash"));
+		Files.createDirectories(vault.resolve(".hidden"));
+		Files.createDirectories(vault.resolve("zeta"));
+		Files.createDirectories(vault.resolve("Alpha"));
+		Files.createDirectories(vault.resolve("middle"));
+		Files.writeString(vault.resolve("note.md"), "not a directory");
+
+		assertEquals(List.of("Alpha", "middle", "zeta"), Obsidian.listSubfolders(vault, 10));
+		assertEquals(List.of("Alpha", "middle"), Obsidian.listSubfolders(vault, 2));
+		assertEquals(List.of(), Obsidian.listSubfolders(vault.resolve("does-not-exist"), 10));
+		assertEquals(List.of(), Obsidian.listSubfolders(null, 10));
+	}
+
+	@Test
 	void newNotesNeverLeaveTheVault() throws Exception {
 		Path vault = vault("V", "{\"newFileLocation\": \"folder\", \"newFileFolderPath\": \"../outside\"}");
 		assertEquals(vault, Obsidian.newNoteFolder(vault, "", null));

@@ -7,11 +7,14 @@ import dev.sarik.notesmd.note.Note;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.ObjectSelectionList;
+import net.minecraft.client.input.KeyEvent;
+import net.minecraft.client.input.MouseButtonEvent;
 
-/** Scrolling list of notes in the Workspace's sidebar. */
+/** Scrolling folder tree of notes in the Workspace's sidebar. */
 public class NoteListWidget extends ObjectSelectionList<NoteListRow> {
 
 	private static final int ROW_HEIGHT = 28;
+	private static final int FOLDER_HEIGHT = 16;
 	private static final int SCROLLBAR_WIDTH = 4;
 
 	private final NoteListScreen screen;
@@ -24,26 +27,40 @@ public class NoteListWidget extends ObjectSelectionList<NoteListRow> {
 	}
 
 	/**
-	 * Rebuilds the rows and highlights {@code selected} if it is among them.
+	 * Rebuilds the rows. The cursor goes to the folder {@code cursorFolder} if it has a row, and
+	 * otherwise to the row of the note {@code selected}.
 	 *
-	 * @param reveal scroll the highlighted row into view instead of staying at {@code scroll}
+	 * @param reveal scroll the selected note into view instead of staying at {@code scroll}
 	 */
-	void populate(List<Note> notes, Note selected, double scroll, boolean reveal) {
+	void populate(List<NoteTreeModel.TreeRow<Note>> rows, Note selected, String cursorFolder, double scroll, boolean reveal) {
 		populating = true;
 		setSelected(null);
 		clearEntries();
-		NoteListRow reselect = null;
-		for (Note note : notes) {
-			NoteListRow row = new NoteListRow(screen, this, note);
-			addEntry(row);
-			if (selected != null && selected.equals(note)) {
-				reselect = row;
+		NoteListRow noteRow = null;
+		NoteListRow folderRow = null;
+		for (NoteTreeModel.TreeRow<Note> row : rows) {
+			switch (row) {
+				case NoteTreeModel.NoteRow<Note> line -> {
+					NoteListRow entry = NoteListRow.forNote(screen, this, line);
+					addEntry(entry);
+					if (selected != null && selected.equals(line.payload())) {
+						noteRow = entry;
+					}
+				}
+				case NoteTreeModel.FolderRow<Note> folder -> {
+					NoteListRow entry = NoteListRow.forFolder(screen, this, folder);
+					addEntry(entry, FOLDER_HEIGHT);
+					if (folder.folderPath().equals(cursorFolder)) {
+						folderRow = entry;
+					}
+				}
 			}
 		}
-		setSelected(reselect);
+		setSelected(folderRow != null ? folderRow : noteRow);
+		restoreFocus();
 		setScrollAmount(Math.min(scroll, maxScrollAmount()));
-		if (reveal && reselect != null) {
-			scrollToEntry(reselect);
+		if (reveal && noteRow != null) {
+			scrollToEntry(noteRow);
 		}
 		populating = false;
 	}
@@ -59,7 +76,34 @@ public class NoteListWidget extends ObjectSelectionList<NoteListRow> {
 		}
 		populating = true;
 		setSelected(match);
+		restoreFocus();
 		populating = false;
+	}
+
+	/** Rows are rebuilt under the keyboard focus, which must not stay on one that is gone. */
+	private void restoreFocus() {
+		NoteListRow focused = getFocused();
+		if (focused != null && !children().contains(focused)) {
+			boolean before = populating;
+			populating = true;
+			setFocused(getSelected());
+			populating = before;
+		}
+	}
+
+	@Override
+	public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+		boolean handled = super.mouseClicked(event, doubleClick);
+		// A click on a folder replaces the row that was clicked, which then gets the focus
+		restoreFocus();
+		return handled;
+	}
+
+	@Override
+	public boolean keyPressed(KeyEvent event) {
+		boolean handled = super.keyPressed(event);
+		restoreFocus();
+		return handled;
 	}
 
 	@Override
@@ -67,7 +111,7 @@ public class NoteListWidget extends ObjectSelectionList<NoteListRow> {
 		super.setSelected(row);
 		// Also covers selection by keyboard
 		if (screen != null && !populating && row != null) {
-			screen.onRowSelected(row.getNote());
+			row.onSelected();
 		}
 	}
 

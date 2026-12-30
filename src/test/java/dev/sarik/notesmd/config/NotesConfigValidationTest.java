@@ -45,6 +45,7 @@ class NotesConfigValidationTest {
 		NotesConfig.pinnedWidthScale = 0.7;
 		NotesConfig.pinnedHeightScale = 0.8;
 		NotesConfig.vaultPath = "/tmp/vault";
+		NotesConfig.vaultSubfolder = "Minecraft";
 		NotesConfig.attachmentsPath = "/tmp/attachments";
 		NotesConfig.newNoteExtension = "txt";
 		NotesConfig.renderMarkdown = false;
@@ -70,6 +71,7 @@ class NotesConfigValidationTest {
 			assertEquals(0.2, NotesConfig.pinnedWidthScale, 1e-9);
 			assertEquals(1.0, NotesConfig.pinnedHeightScale, 1e-9);
 			assertEquals("", NotesConfig.vaultPath);
+			assertEquals("", NotesConfig.vaultSubfolder);
 			assertEquals("", NotesConfig.attachmentsPath);
 			assertEquals("md", NotesConfig.newNoteExtension);
 			assertTrue(NotesConfig.renderMarkdown);
@@ -197,6 +199,29 @@ class NotesConfigValidationTest {
 		assertEquals(defaults.frontmatterDisplay, NotesConfig.frontmatterDisplay);
 		assertEquals(defaults.pinnedNotePosition, NotesConfig.pinnedNotePosition);
 		assertTrue(NotesConfig.pinnedWidthScale > 0 && NotesConfig.pinnedWidthScale <= 1.0);
+	}
+
+	@Test
+	void vaultSubfolderIsNormalizedAndRoundTripsThroughJson() throws Exception {
+		NotesConfig.Data data = defaults();
+		data.vaultSubfolder = " \\Minecraft\\ ";
+		assertEquals("Minecraft", NotesConfig.validateData(data).vaultSubfolder);
+
+		data.vaultSubfolder = " /Games\\Survival/ ";
+		assertEquals("Games/Survival", NotesConfig.validateData(data).vaultSubfolder);
+
+		data.vaultSubfolder = null;
+		assertEquals("", NotesConfig.validateData(data).vaultSubfolder);
+
+		NotesConfig.resetDefaults();
+		NotesConfig.vaultSubfolder = "\\Minecraft\\";
+
+		Path file = tmp.resolve("notes_md_subfolder.json");
+		NotesConfig.saveTo(file);
+		NotesConfig.resetDefaults();
+		assertEquals("", NotesConfig.vaultSubfolder);
+		NotesConfig.loadFrom(file);
+		assertEquals("Minecraft", NotesConfig.vaultSubfolder);
 	}
 
 }

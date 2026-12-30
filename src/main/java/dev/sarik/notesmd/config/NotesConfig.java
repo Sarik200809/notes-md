@@ -47,6 +47,7 @@ public final class NotesConfig {
 	public static double pinnedHeightScale = 1.0;
 
 	public static String vaultPath = "";
+	public static String vaultSubfolder = "";
 	public static String attachmentsPath = "";
 	public static String newNoteFolder = "";
 	public static String newNoteExtension = "md";
@@ -160,6 +161,7 @@ public final class NotesConfig {
 				: defaults.pinnedHeightScale;
 
 		clean.vaultPath = raw.vaultPath != null ? raw.vaultPath.trim() : defaults.vaultPath;
+		clean.vaultSubfolder = normalizeSubfolder(raw.vaultSubfolder);
 		clean.attachmentsPath = raw.attachmentsPath != null ? raw.attachmentsPath.trim() : defaults.attachmentsPath;
 		clean.newNoteFolder = raw.newNoteFolder != null ? raw.newNoteFolder.trim() : defaults.newNoteFolder;
 
@@ -252,6 +254,7 @@ public final class NotesConfig {
 		pinnedHeightScale = validated.pinnedHeightScale;
 
 		vaultPath = validated.vaultPath;
+		vaultSubfolder = validated.vaultSubfolder;
 		attachmentsPath = validated.attachmentsPath;
 		newNoteFolder = validated.newNoteFolder;
 		newNoteExtension = validated.newNoteExtension;
@@ -292,6 +295,13 @@ public final class NotesConfig {
 		}
 	}
 
+	private static String normalizeSubfolder(String value) {
+		if (value == null) {
+			return "";
+		}
+		return value.trim().replace('\\', '/').replaceAll("^/+|/+$", "");
+	}
+
 	private static double clamp(double value, double min, double max) {
 		return Math.max(min, Math.min(max, value));
 	}
@@ -328,6 +338,9 @@ public final class NotesConfig {
 
 		private String vaultPathComment = "Path to an Obsidian vault or Markdown folder that backs Global notes.";
 		public String vaultPath = "";
+
+		private String vaultSubfolderComment = "Optional subfolder inside vaultPath to scope Global notes to (e.g. Minecraft).";
+		public String vaultSubfolder = "";
 
 		private String attachmentsPathComment = "Optional path to an attachments folder. Leave empty to auto-detect from Obsidian.";
 		public String attachmentsPath = "";
@@ -389,6 +402,7 @@ public final class NotesConfig {
 			data.pinnedWidthScale = NotesConfig.pinnedWidthScale;
 			data.pinnedHeightScale = NotesConfig.pinnedHeightScale;
 			data.vaultPath = NotesConfig.vaultPath;
+			data.vaultSubfolder = NotesConfig.vaultSubfolder;
 			data.attachmentsPath = NotesConfig.attachmentsPath;
 			data.newNoteFolder = NotesConfig.newNoteFolder;
 			data.newNoteExtension = NotesConfig.newNoteExtension;

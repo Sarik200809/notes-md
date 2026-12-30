@@ -6,8 +6,10 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Deque;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 import dev.sarik.notesmd.NotesMd;
 import dev.sarik.notesmd.config.NotesConfig;
@@ -48,6 +50,11 @@ public class NoteListScreen extends Screen {
 		ALL, GLOBAL, WORLD
 	}
 
+	// Which folders are closed is remembered until the game closes, for one vault at a time
+	private static final Set<String> collapsedFolders = new HashSet<>();
+	private static String collapsedRoot;
+	private static boolean collapsedInitialized;
+
 	private final Screen parent;
 	private final Deque<Note> backStack = new ArrayDeque<>();
 	// Scroll positions of the notes in backStack
@@ -62,7 +69,12 @@ public class NoteListScreen extends Screen {
 	private ScopeFilter scopeFilter = ScopeFilter.ALL;
 	private double listScroll;
 	private double readerScroll;
-	private int deletedIndex;
+	// Position in the list of the note just deleted, or -1
+	private int deletedIndex = -1;
+	// The folder that "+ New" writes into, or "" for the usual place
+	private String selectedFolder = "";
+	// The folder the list's cursor is on, or "" while it is on a note
+	private String cursorFolder = "";
 	private boolean revealSelection;
 	private boolean vaultMissing;
 	private boolean changedOnDisk;
@@ -118,6 +130,8 @@ public class NoteListScreen extends Screen {
 		}
 		linkOrigin = null;
 		activeNote = note;
+		NoteTreeModel.ancestorPaths(note.getRelativeFolder()).forEach(collapsedFolders::remove);
+		followFolder(note);
 		if (!matches(note)) {
 			query = "";
 			scopeFilter = ScopeFilter.ALL;
@@ -144,8 +158,7 @@ public class NoteListScreen extends Screen {
 		int closeX = right - closeWidth;
 		int settingsX = closeX - 4 - settingsWidth;
 		int newX = settingsX - 4 - newWidth;
-		newButton = addButton(newX, TOP_Y, newWidth, TOP_HEIGHT, "notes_md.newPlus",
-				() -> minecraft.gui.setScreen(new NoteEditScreen(this, null)));
+		newButton = addButton(newX, TOP_Y, newWidth, TOP_HEIGHT, "notes_md.newPlus", this::newNote);
 		addButton(settingsX, TOP_Y, settingsWidth, TOP_HEIGHT, "notes_md.settings",
 				() -> minecraft.gui.setScreen(new NotesConfigScreen(this)));
 		addButton(closeX, TOP_Y, closeWidth, TOP_HEIGHT, "notes_md.close", this::onClose);
@@ -179,7 +192,9 @@ public class NoteListScreen extends Screen {
 		reloadButton = addButton(0, 0, textWidth("notes_md.reload") + 12, 18, "notes_md.reload", this::reload);
 
 		syncActiveNote();
-		list.populate(visibleNotes(), activeNote, listScroll, revealSelection);
+		collapseByDefault();
+		updateNewTooltip();
+		populateList(listScroll, revealSelection);
 		revealSelection = false;
 		showActiveNote();
 		markdownView.setScrollAmount(readerScroll);
@@ -288,10 +303,24 @@ public class NoteListScreen extends Screen {
 
 	private void loadNotes() {
 		vaultMissing = NoteScope.isVaultMissing();
+		String root = String.valueOf(NoteScope.vaultRoot());
+		if (!root.equals(collapsedRoot)) {
+			collapsedRoot = root;
+			collapsedFolders.clear();
+			collapsedInitialized = false;
+			selectedFolder = "";
+			cursorFolder = "";
+		}
 		List<Note> loaded = new ArrayList<>(Note.listCurrentNotes());
 		// Stable, so the rest stay newest first
 		loaded.sort(Comparator.comparing((Note note) -> !note.isPinned()));
 		notes = loaded;
+		// Its last note may have been moved or deleted
+		if (!selectedFolder.isEmpty() && notes.stream().noneMatch(note -> isInside(folderOf(note), selectedFolder))) {
+			selectedFolder = "";
+			cursorFolder = "";
+			updateNewTooltip();
+		}
 	}
 
 	private boolean matches(Note note) {
@@ -311,12 +340,131 @@ public class NoteListScreen extends Screen {
 		return notes.stream().filter(this::matches).toList();
 	}
 
+	// The folder tree
+
+	private static String folderOf(Note note) {
+		return note == null ? "" : NoteTreeModel.normalizeFolder(note.getRelativeFolder());
+	}
+
+	private static boolean isInside(String folder, String ancestor) {
+		return folder.equals(ancestor) || folder.startsWith(ancestor + "/");
+	}
+
+	private static List<NoteTreeModel.Item<Note>> items(List<Note> from) {
+		return from.stream()
+				.map(note -> new NoteTreeModel.Item<>(note.getRelativeFolder(), note.getTitle(), note.isPinned(),
+						note.getLastModified(), note))
+				.toList();
+	}
+
+	private List<NoteTreeModel.TreeRow<Note>> rows() {
+		// Search results are never hidden in a closed folder
+		return NoteTreeModel.build(items(visibleNotes()), collapsedFolders, !query.isBlank());
+	}
+
+	/** The listed notes from top to bottom. */
+	private List<Note> treeNotes() {
+		List<Note> ordered = new ArrayList<>();
+		for (NoteTreeModel.TreeRow<Note> row : rows()) {
+			if (row instanceof NoteTreeModel.NoteRow<Note> line) {
+				ordered.add(line.payload());
+			}
+		}
+		return ordered;
+	}
+
+	private void populateList(double scroll, boolean reveal) {
+		list.populate(rows(), activeNote, cursorFolder, scroll, reveal);
+	}
+
+	/** Closes the folders of a big workspace the first time it is shown. */
+	private void collapseByDefault() {
+		if (collapsedInitialized || notes.isEmpty()) {
+			return;
+		}
+		collapsedInitialized = true;
+		collapsedFolders.addAll(NoteTreeModel.computeDefaultCollapsed(items(notes), folderOf(activeNote),
+				folderOf(NotesMd.pinnedNote)));
+	}
+
+	/** The folder "+ New" writes into, or "". */
+	String selectedFolder() {
+		return selectedFolder;
+	}
+
+	/** The list's cursor is on a folder. */
+	void onFolderSelected(String path) {
+		selectedFolder = path;
+		cursorFolder = path;
+		updateNewTooltip();
+	}
+
+	/** A folder was clicked, or opened or closed with the keyboard. */
+	void toggleFolder(String path) {
+		onFolderSelected(path);
+		// While searching every folder is open
+		if (query.isBlank()) {
+			if (!collapsedFolders.remove(path)) {
+				collapsedFolders.add(path);
+			}
+			populateList(list.scrollAmount(), false);
+		}
+	}
+
+	/** A note was chosen: "+ New" only stays with a folder while the note is directly in it. */
+	private void followFolder(Note note) {
+		cursorFolder = "";
+		if (!selectedFolder.isEmpty() && !selectedFolder.equals(folderOf(note))) {
+			selectedFolder = "";
+			updateNewTooltip();
+		}
+	}
+
+	/** Highlights a note opened from the reader, opening the folders it is in. */
+	private void revealInList(Note note) {
+		followFolder(note);
+		boolean opened = false;
+		for (String path : NoteTreeModel.ancestorPaths(note.getRelativeFolder())) {
+			opened |= collapsedFolders.remove(path);
+		}
+		if (opened) {
+			populateList(list.scrollAmount(), true);
+		} else {
+			list.highlight(note);
+		}
+	}
+
+	private void newNote() {
+		if (selectedFolder.isEmpty()) {
+			minecraft.gui.setScreen(new NoteEditScreen(this, null));
+		} else {
+			minecraft.gui.setScreen(NoteEditScreen.forUnsavedNote(this,
+					Note.forNewNoteInFolder(newNoteScope(), selectedFolder)));
+		}
+	}
+
+	/** The scope of a note made in a folder, following the chosen tab. */
+	private NoteScope newNoteScope() {
+		boolean global = scopeFilter == ScopeFilter.GLOBAL
+				|| scopeFilter == ScopeFilter.ALL && NoteScope.isVaultActive();
+		return global || !NoteScope.hasValidWorldScope() ? NoteScope.GLOBAL : NoteScope.currentWorldScope();
+	}
+
+	private void updateNewTooltip() {
+		if (newButton != null) {
+			newButton.setTooltip(selectedFolder.isEmpty() ? null : Tooltip.create(
+					Component.translatableWithFallback("notes_md.newInFolder", "New note in %s", selectedFolder)));
+		}
+	}
+
+	// The list's events
+
 	private void onSearch(String text) {
 		if (text.equals(query)) {
 			return;
 		}
 		query = text;
-		list.populate(visibleNotes(), activeNote, 0.0, false);
+		populateList(0.0, false);
 	}
 
 	private void selectScope(ScopeFilter filter) {
@@ -324,7 +472,11 @@ public class NoteListScreen extends Screen {
 		for (ScopeFilter each : ScopeFilter.values()) {
 			tabs[each.ordinal()].selected = each == filter;
 		}
-		list.populate(visibleNotes(), activeNote, 0.0, false);
+		// The folder may hold nothing of this scope
+		selectedFolder = "";
+		cursorFolder = "";
+		updateNewTooltip();
+		populateList(0.0, false);
 	}
 
 	/** Reloads the list after files changed, keeping the selection and both scroll positions. */
@@ -337,7 +489,8 @@ public class NoteListScreen extends Screen {
 		double readerPosition = markdownView.scrollAmount();
 		loadNotes();
 		syncActiveNote();
-		list.populate(visibleNotes(), activeNote, listPosition, false);
+		collapseByDefault();
+		populateList(listPosition, false);
 		if (activeNote != null && activeNote.equals(before)) {
 			changedOnDisk = false;
 			inVault = NoteScope.obsidianVaultFor(activeNote.getDiskPath()) != null;
@@ -358,16 +511,21 @@ public class NoteListScreen extends Screen {
 			Path path = activeNote.getDiskPath();
 			if (path == null || Files.exists(path)) {
 				activeNote = current(activeNote);
+				deletedIndex = -1;
 				return;
 			}
 			activeNote = null;
 		}
 		readerScroll = 0.0;
-		List<Note> visible = visibleNotes();
-		if (!visible.isEmpty()) {
-			activeNote = current(visible.get(Math.max(0, Math.min(deletedIndex, visible.size() - 1))));
+		// The neighbour of a deleted note, otherwise the pinned or newest one
+		List<Note> ordered = deletedIndex >= 0 ? treeNotes() : visibleNotes();
+		if (ordered.isEmpty()) {
+			ordered = visibleNotes();
 		}
-		deletedIndex = 0;
+		if (!ordered.isEmpty()) {
+			activeNote = current(ordered.get(Math.max(0, Math.min(deletedIndex, ordered.size() - 1))));
+		}
+		deletedIndex = -1;
 	}
 
 	/**
@@ -411,6 +569,7 @@ public class NoteListScreen extends Screen {
 
 	/** A note was picked in the list. */
 	void onRowSelected(Note note) {
+		followFolder(note);
 		if (note.equals(activeNote)) {
 			return;
 		}
@@ -453,7 +612,7 @@ public class NoteListScreen extends Screen {
 		scrollStack.push(markdownView.scrollAmount());
 		activeNote = current(Note.fromPath(resolved));
 		showActiveNote();
-		list.highlight(activeNote);
+		revealInList(activeNote);
 		if (anchor != null && !anchor.isEmpty()) {
 			markdownView.scrollToAnchor(anchor, isBlockAnchor);
 		}
@@ -466,7 +625,7 @@ public class NoteListScreen extends Screen {
 		activeNote = current(backStack.pop());
 		double scroll = scrollStack.pop();
 		showActiveNote();
-		list.highlight(activeNote);
+		revealInList(activeNote);
 		markdownView.setScrollAmount(scroll);
 	}
 
@@ -502,7 +661,7 @@ public class NoteListScreen extends Screen {
 		}
 		loadNotes();
 		activeNote = current(activeNote);
-		list.populate(visibleNotes(), activeNote, list.scrollAmount(), false);
+		populateList(list.scrollAmount(), false);
 		layoutReader();
 		markdownView.reloadNotePreservingScroll(activeNote);
 	}
@@ -516,7 +675,7 @@ public class NoteListScreen extends Screen {
 			NotesToast.saveFailed(activeNote.getTitle());
 		}
 		loadNotes();
-		list.populate(visibleNotes(), activeNote, list.scrollAmount(), false);
+		populateList(list.scrollAmount(), false);
 	}
 
 	private void deleteSelected() {
@@ -526,7 +685,7 @@ public class NoteListScreen extends Screen {
 		Note doomed = activeNote;
 		minecraft.gui.setScreen(new ConfirmDialogScreen(this, Component.literal(doomed.getTitle()),
 				ConfirmDialogScreen.deleteQuestion(doomed), () -> {
-					deletedIndex = Math.max(0, visibleNotes().indexOf(doomed));
+					deletedIndex = Math.max(0, treeNotes().indexOf(doomed));
 					doomed.delete();
 					// Back to where a link was followed from, otherwise the neighbour in the list
 					activeNote = backStack.isEmpty() ? null : backStack.pop();

@@ -61,4 +61,33 @@ class NoteIndexOnlyWalkTest {
 		assertNull(index.resolveNote("ignored"), "attachments root is images-only");
 	}
 
+	@Test
+	void nativeNonVaultGlobalAndWorldRootsIndexNestedFoldersRecursively(@TempDir Path tmp) throws Exception {
+		Path worldRoot = tmp.resolve("local/Survival");
+		Path worldNested = worldRoot.resolve("Nether/Hub");
+		Path worldHidden = worldRoot.resolve(".hidden");
+		Path globalRoot = tmp.resolve("global");
+		Path globalNested = globalRoot.resolve("Farms");
+		Path globalHidden = globalRoot.resolve(".trash");
+		Files.createDirectories(worldNested);
+		Files.createDirectories(worldHidden);
+		Files.createDirectories(globalNested);
+		Files.createDirectories(globalHidden);
+
+		Files.writeString(worldRoot.resolve("Spawn.md"), "# Spawn");
+		Files.writeString(worldNested.resolve("IceRoad.md"), "# IceRoad");
+		Files.writeString(worldHidden.resolve("SecretWorld.md"), "# Hidden");
+		Files.writeString(globalRoot.resolve("Todo.md"), "# Todo");
+		Files.writeString(globalNested.resolve("Iron.md"), "# Iron");
+		Files.writeString(globalHidden.resolve("Deleted.md"), "# Deleted");
+
+		NoteIndex index = Note.buildIndexFromRoots(worldRoot, globalRoot, null, false);
+
+		assertEquals(4, index.noteCount(), "nested notes in native world and global roots must be indexed while dot-folders are skipped");
+		assertEquals(worldNested.resolve("IceRoad.md").toAbsolutePath().normalize(), index.resolveNote("Nether/Hub/IceRoad"));
+		assertEquals(globalNested.resolve("Iron.md").toAbsolutePath().normalize(), index.resolveNote("Farms/Iron"));
+		assertNull(index.resolveNote("SecretWorld"), "world dot-folder notes must not be indexed");
+		assertNull(index.resolveNote("Deleted"), "global dot-folder notes must not be indexed");
+	}
+
 }
