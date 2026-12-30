@@ -12,8 +12,12 @@ import java.util.List;
 
 import com.mojang.blaze3d.platform.InputConstants;
 
+import net.minecraft.client.gui.components.events.GuiEventListener;
+import net.minecraft.client.gui.screens.Screen;
+
 import dev.sarik.notesmd.NotesMd;
 import dev.sarik.notesmd.config.NotesConfig;
+import dev.sarik.notesmd.gui.MarkdownEditor;
 import dev.sarik.notesmd.gui.NoteEditScreen;
 import dev.sarik.notesmd.gui.NoteListScreen;
 import dev.sarik.notesmd.gui.NoteViewScreen;
@@ -78,11 +82,60 @@ public class NotesClientGameTest implements FabricClientGameTest {
 	private Note openEditor(Path file) {
 		Note note = context.computeOnClient(mc -> Note.fromPath(file));
 		t.open(() -> new NoteEditScreen(null, note));
+		focusEditor();
 		return note;
+	}
+
+	/** The Workspace's "+ New" button; older builds called it just "New". */
+	private void clickNew() {
+		if (t.buttonLabel("+ New") != null) {
+			t.click("+ New");
+		} else {
+			t.click("New");
+		}
+	}
+
+	/** Gives the keyboard to the Live Preview Editor's text area, not the title box. */
+	private void focusEditor() {
+		context.runOnClient(mc -> {
+			Screen screen = mc.gui.screen();
+			check(screen instanceof NoteEditScreen, "the editor should be open, got " + screen);
+			for (GuiEventListener child : screen.children()) {
+				if (child instanceof MarkdownEditor editor) {
+					screen.setFocused(editor);
+					return;
+				}
+			}
+			check(false, "the editor screen has no MarkdownEditor widget");
+		});
 	}
 
 	private String body(Note note) {
 		return context.computeOnClient(mc -> note.getRawText());
+	}
+
+	private String editorBody() {
+		return context.computeOnClient(mc -> {
+			Screen screen = mc.gui.screen();
+			for (GuiEventListener child : screen.children()) {
+				if (child instanceof MarkdownEditor editor) {
+					return editor.getValue();
+				}
+			}
+			return null;
+		});
+	}
+
+	private String editorTitle() {
+		return context.computeOnClient(mc -> {
+			Screen screen = mc.gui.screen();
+			for (GuiEventListener child : screen.children()) {
+				if (child instanceof dev.sarik.notesmd.gui.NoteTitleBox titleBox) {
+					return titleBox.getValue();
+				}
+			}
+			return null;
+		});
 	}
 
 	private String scopeButtonLabel() {
@@ -101,15 +154,22 @@ public class NotesClientGameTest implements FabricClientGameTest {
 
 	private void createNote() throws IOException {
 		t.open(() -> new NoteListScreen(null));
-		t.click("New");
+		clickNew();
 		ensureGlobalScope();
 		t.clickTitleField();
 		t.type(" one");
-		context.runOnClient(mc -> mc.gui.screen().setFocused(mc.gui.screen().children().get(1)));
+		focusEditor();
 		t.type("hello from the game");
 		t.screenshot("editor-new-note");
 		t.click("Save");
-		check(t.screen() instanceof NoteViewScreen, "saving should open the viewer, got " + t.screen());
+		// Saving a note started from the list returns to the Workspace, with the new note shown in its reader
+		check(t.screen() instanceof NoteListScreen || t.screen() instanceof NoteViewScreen,
+				"saving should return to the note list or open the viewer, got " + t.screen());
+		if (t.screen() instanceof NoteListScreen) {
+			String shown = context.computeOnClient(mc -> mc.gui.screen() instanceof NoteListScreen list && list.getSelectedNote() != null
+					? list.getSelectedNote().getTitle() : null);
+			checkEquals("New Note one", shown, "note selected in the list after saving");
+		}
 		checkEquals(List.of("New Note one.md"), t.vaultFiles(), "files");
 		checkEquals("hello from the game", t.read("New Note one.md"), "saved text");
 	}
@@ -148,6 +208,7 @@ public class NotesClientGameTest implements FabricClientGameTest {
 		t.open(() -> new NoteListScreen(null));
 		t.screenshot("note-list");
 		t.checkButtonLayout();
+		check(t.buttonLabel("+ New") != null, "the Workspace should have a + New button");
 
 		Note plan = context.computeOnClient(mc -> Note.fromPath(t.vault.resolve("Base plan.md")));
 		t.open(() -> new NoteViewScreen(null, plan));
@@ -160,8 +221,9 @@ public class NotesClientGameTest implements FabricClientGameTest {
 
 		openEditor(diagrams);
 		t.screenshot("editor");
-		t.click("Preview");
-		t.screenshot("editor-preview");
+		t.click("Source");
+		t.screenshot("editor-source");
+		t.click("Source");
 	}
 
 	private void pinnedHud() throws IOException {
@@ -319,14 +381,14 @@ public class NotesClientGameTest implements FabricClientGameTest {
 	private void newNotesGoToObsidiansFolder() throws IOException {
 		makeVault("{\"newFileLocation\": \"folder\", \"newFileFolderPath\": \"Inbox\"}");
 		t.open(() -> new NoteListScreen(null));
-		t.click("New");
+		clickNew();
 		ensureGlobalScope();
 		t.clickTitleField();
 		t.type(" v1.2");
 		t.screenshot("editor-new-note-in-vault");
 		t.click("Save");
 		check(t.vaultFiles().contains("Inbox/New Note v1.2.md"), "files: " + t.vaultFiles());
-		check(t.buttonLabel("Open in Obsidian") != null, "a note in a vault should have an Open in Obsidian button");
+		check(t.buttonLabel("Obsidian") != null, "a note in a vault should have an Obsidian button");
 		t.checkButtonLayout();
 		t.screenshot("viewer-in-vault");
 	}
@@ -355,7 +417,7 @@ public class NotesClientGameTest implements FabricClientGameTest {
 	private void plainFolderHasNoObsidianButton() throws IOException {
 		Path file = t.write("Plain.md", "text");
 		t.open(() -> new NoteViewScreen(null, Note.fromPath(file)));
-		check(t.buttonLabel("Open in Obsidian") == null, "Obsidian cannot open notes outside its vaults");
+		check(t.buttonLabel("Obsidian") == null, "Obsidian cannot open notes outside its vaults");
 		t.click("Delete");
 		t.click(YES);
 		checkEquals(List.of(), t.vaultFiles(), "files after deleting");
@@ -384,7 +446,7 @@ public class NotesClientGameTest implements FabricClientGameTest {
 		check(t.buttonLabel("Reload") == null, "a note that was just opened has not changed on disk");
 		t.clickTitleField();
 		t.type(" two");
-		checkEquals("Old title two", context.computeOnClient(mc -> note.getTitle()), "title");
+		checkEquals("Old title two", editorTitle(), "title");
 		t.write("Old title.md", "changed by another program");
 		t.waitForButton("Reload");
 		t.click("Reload");
@@ -438,26 +500,26 @@ public class NotesClientGameTest implements FabricClientGameTest {
 		File impossibleDir = blocker.resolve("sub").toFile();
 		Note note = context.computeOnClient(mc -> new Note("Lost", "", NoteScope.GLOBAL, impossibleDir, "md"));
 		t.open(() -> NoteEditScreen.forUnsavedNote(null, note));
-		context.runOnClient(mc -> mc.gui.screen().setFocused(mc.gui.screen().children().get(1)));
+		focusEditor();
 		t.type("precious text");
 		t.click("Save");
 		t.screenshot("save-failed");
 		check(t.screen() instanceof NoteEditScreen, "editor should stay open when saving fails, got " + t.screen());
-		checkEquals("precious text", body(note), "text after a failed save");
+		checkEquals("precious text", editorBody(), "text after a failed save");
 	}
 
 	private void escapeAsksBeforeDiscarding() throws IOException {
 		Path file = t.write("Draft.md", "draft");
 		Note note = openEditor(file);
 		t.type("more ");
-		String edited = body(note);
-		check(!"draft".equals(edited), "typing should change the note");
+		String edited = editorBody();
+		check(!"draft".equals(edited), "typing should change the draft");
 		t.press(InputConstants.KEY_ESCAPE);
 		check(t.screen() != null, "Esc threw the edits away without asking");
 		t.screenshot("discard-confirmation");
 		t.click(NO);
 		check(t.screen() instanceof NoteEditScreen, "going back should return to the editor, got " + t.screen());
-		checkEquals(edited, body(note), "text after answering No");
+		checkEquals(edited, editorBody(), "text after answering No");
 		t.press(InputConstants.KEY_ESCAPE);
 		t.click(YES);
 		check(t.screen() == null, "confirming should close the editor, got " + t.screen());
@@ -470,12 +532,12 @@ public class NotesClientGameTest implements FabricClientGameTest {
 		Note note = openEditor(file);
 		context.runOnClient(mc -> NotesMd.pinnedNote = note);
 		t.type("typed ");
-		String edited = body(note);
+		String edited = editorBody();
 		t.press(InputConstants.KEY_ESCAPE);
 		t.write("Pinned.md", "changed by another program");
 		context.waitTicks(40);
 		t.click(NO);
-		checkEquals(edited, body(note), "text after the file changed");
+		checkEquals(edited, editorBody(), "text after the file changed");
 		t.waitForButton("Reload");
 	}
 
@@ -498,11 +560,11 @@ public class NotesClientGameTest implements FabricClientGameTest {
 	}
 
 	private void resizeKeepsInsertedText() throws IOException {
-		Note note = openEditor(t.write("Where.md", ""));
-		t.click("Coordinates");
+		openEditor(t.write("Where.md", ""));
+		t.click("+ Coords");
 		context.runOnClient(mc -> mc.gui.screen().resize(mc.gui.screen().width, mc.gui.screen().height));
 		context.waitTicks(2);
-		check(body(note).matches("-?\\d+, -?\\d+, -?\\d+"), "coordinates should survive a window resize, got <" + body(note) + ">");
+		check(editorBody().matches("-?\\d+, -?\\d+, -?\\d+"), "coordinates should survive a window resize, got <" + editorBody() + ">");
 	}
 
 }

@@ -73,11 +73,17 @@ public class SettingSlider extends AbstractSliderButton {
 
 	@Override
 	public void extractWidgetRenderState(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTicks) {
-		int handleX = getX() + (int) (index() / (double) (steps.length - 1) * (getWidth() - 6));
-		guiGraphics.fill(getX(), getY(), getRight(), getBottom(), 0x80000000);
-		guiGraphics.fill(getX(), getY(), handleX, getBottom(), 0x40ffffff);
-		guiGraphics.fill(handleX, getY(), handleX + 6, getBottom(), active && isHoveredOrFocused() ? 0xffffffff : active ? 0xffa0a0a0 : 0xff606060);
-		guiGraphics.centeredText(Minecraft.getInstance().font, getMessage(), getX() + getWidth() / 2, getY() + 6, active ? GuiDraw.TEXT_PRIMARY : GuiDraw.TEXT_DISABLED);
+		int handleWidth = 4;
+		int handleX = getX() + (int) (index() / (double) (steps.length - 1) * (getWidth() - handleWidth));
+		int trackBorder = active && isHoveredOrFocused() ? 0x66FFFFFF : 0x2EFFFFFF;
+		int fillColor = active ? 0x557CC8FF : 0x227D8590;
+		int handleColor = active ? 0xFF7CC8FF : 0xFF555B66;
+		int textColor = active ? 0xFFFFFFFF : 0xFF7D8590;
+		guiGraphics.fill(getX(), getY(), getRight(), getBottom(), 0x85000000);
+		guiGraphics.fill(getX(), getY(), handleX, getBottom(), fillColor);
+		guiGraphics.fill(handleX, getY(), handleX + handleWidth, getBottom(), handleColor);
+		guiGraphics.outline(getX(), getY(), getWidth(), getHeight(), trackBorder);
+		guiGraphics.centeredText(Minecraft.getInstance().font, getMessage(), getX() + getWidth() / 2, getY() + 6, textColor);
 		handleCursor(guiGraphics);
 	}
 

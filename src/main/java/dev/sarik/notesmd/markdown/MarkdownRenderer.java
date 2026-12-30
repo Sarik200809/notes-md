@@ -51,8 +51,14 @@ public final class MarkdownRenderer {
 		if (doc == null) {
 			return;
 		}
-		int visTop = scrollY;
-		int visBottom = scrollY + viewHeight;
+		renderVisible(gui, font, doc, originX, originY, scrollY, viewHeight, diagramScrollX, 0, 0);
+	}
+
+	private static void renderVisible(GuiGraphicsExtractor gui, Font font, RenderedDocument doc,
+			int originX, int originY, int scrollY, int viewHeight,
+			Map<Integer, Integer> diagramScrollX, int visTopOffset, int visBottomOffset) {
+		int visTop = scrollY - visTopOffset;
+		int visBottom = scrollY + viewHeight + visBottomOffset;
 
 		// 1. Decos (sorted by y; note tall boxes can start above visTop, so scan conservatively)
 		Deco[] decos = doc.decos();
@@ -139,12 +145,43 @@ public final class MarkdownRenderer {
 			int viewHeight,
 			int scrollY,
 			Map<Integer, Integer> diagramScrollX) {
+		renderHud(gui, font, doc, originX, originY, viewWidth, viewHeight, scrollY, diagramScrollX,
+				originY, originY + viewHeight);
+	}
+
+	public static void renderHud(
+			GuiGraphicsExtractor gui,
+			Font font,
+			RenderedDocument doc,
+			int originX,
+			int originY,
+			int viewWidth,
+			int viewHeight,
+			int scrollY,
+			Map<Integer, Integer> diagramScrollX,
+			int clipTopY,
+			int clipBottomY) {
 		if (doc == null || viewWidth <= 0 || viewHeight < font.lineHeight) {
 			return;
 		}
-		gui.enableScissor(originX - 2, originY, originX + viewWidth + 2, originY + viewHeight);
-		render(gui, font, doc, originX, originY, scrollY, viewHeight, diagramScrollX);
+		gui.enableScissor(originX - 2, clipTopY, originX + viewWidth + 2, clipBottomY);
+		int visTopOffset = Math.max(0, originY - clipTopY);
+		int visBottomOffset = Math.max(0, clipBottomY - (originY + viewHeight));
+		renderVisible(gui, font, doc, originX, originY, scrollY, viewHeight, diagramScrollX, visTopOffset, visBottomOffset);
+		if (scrollY > 0) drawEdgeFade(gui, originX - 2, clipTopY, originX + viewWidth + 2, true);
+		if (scrollY < Math.max(0, doc.contentHeight() - viewHeight)) {
+			drawEdgeFade(gui, originX - 2, clipBottomY, originX + viewWidth + 2, false);
+		}
 		gui.disableScissor();
+	}
+
+	private static void drawEdgeFade(GuiGraphicsExtractor gui, int left, int edgeY, int right, boolean top) {
+		int[] colors = { 0x55000000, 0x33000000, 0x16000000 };
+		for (int i = 0; i < colors.length; i++) {
+			int y0 = top ? edgeY + i * 2 : edgeY - 6 + i * 2;
+			int color = top ? colors[i] : colors[colors.length - 1 - i];
+			gui.fill(left, y0, right, y0 + 2, color);
+		}
 	}
 
 	private static String tr(String key, String fallback, Object... args) {

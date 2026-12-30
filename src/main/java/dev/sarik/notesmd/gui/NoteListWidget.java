@@ -1,6 +1,6 @@
 package dev.sarik.notesmd.gui;
 
-import java.nio.file.Path;
+import java.util.List;
 
 import dev.sarik.notesmd.note.Note;
 
@@ -8,13 +8,14 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.ObjectSelectionList;
 
-/** Scrolling list of notes, pinned note first. */
+/** Scrolling list of notes in the Workspace's sidebar. */
 public class NoteListWidget extends ObjectSelectionList<NoteListRow> {
 
-	private static final int ROW_HEIGHT = 40;
-	private static final int SCROLLBAR_WIDTH = 6;
+	private static final int ROW_HEIGHT = 28;
+	private static final int SCROLLBAR_WIDTH = 4;
 
 	private final NoteListScreen screen;
+	private boolean populating;
 
 	public NoteListWidget(NoteListScreen screen, Minecraft mc, int x, int y, int width, int height) {
 		super(mc, width, height, y, ROW_HEIGHT);
@@ -22,43 +23,57 @@ public class NoteListWidget extends ObjectSelectionList<NoteListRow> {
 		setX(x);
 	}
 
-	/** Rebuilds the rows, selecting the note at {@code selectPath} if it is still there. */
-	void populate(Path selectPath, double scroll) {
+	/**
+	 * Rebuilds the rows and highlights {@code selected} if it is among them.
+	 *
+	 * @param reveal scroll the highlighted row into view instead of staying at {@code scroll}
+	 */
+	void populate(List<Note> notes, Note selected, double scroll, boolean reveal) {
+		populating = true;
 		setSelected(null);
 		clearEntries();
 		NoteListRow reselect = null;
-		for (Note note : Note.listCurrentNotes()) {
+		for (Note note : notes) {
 			NoteListRow row = new NoteListRow(screen, this, note);
-			if (note.isPinned()) {
-				addEntryToTop(row);
-			} else {
-				addEntry(row);
-			}
-			if (selectPath != null && selectPath.equals(note.getCanonicalPath())) {
+			addEntry(row);
+			if (selected != null && selected.equals(note)) {
 				reselect = row;
 			}
 		}
 		setSelected(reselect);
 		setScrollAmount(Math.min(scroll, maxScrollAmount()));
+		if (reveal && reselect != null) {
+			scrollToEntry(reselect);
+		}
+		populating = false;
 	}
 
-	Path selectedPath() {
-		NoteListRow row = getSelected();
-		return row != null ? row.getNote().getCanonicalPath() : null;
+	/** Highlights the row of a note that was opened some other way, or none if it is not listed. */
+	void highlight(Note note) {
+		NoteListRow match = null;
+		for (NoteListRow row : children()) {
+			if (note != null && note.equals(row.getNote())) {
+				match = row;
+				break;
+			}
+		}
+		populating = true;
+		setSelected(match);
+		populating = false;
 	}
 
 	@Override
 	public void setSelected(NoteListRow row) {
 		super.setSelected(row);
 		// Also covers selection by keyboard
-		if (screen != null) {
-			screen.updateButtons();
+		if (screen != null && !populating && row != null) {
+			screen.onRowSelected(row.getNote());
 		}
 	}
 
 	@Override
 	public int getRowWidth() {
-		return getWidth() - SCROLLBAR_WIDTH - 2;
+		return getWidth() - (scrollable() ? SCROLLBAR_WIDTH + 1 : 0);
 	}
 
 	@Override
@@ -73,7 +88,7 @@ public class NoteListWidget extends ObjectSelectionList<NoteListRow> {
 
 	@Override
 	protected void extractListBackground(GuiGraphicsExtractor gui) {
-		gui.fill(getX(), getY(), getRight(), getBottom(), GuiDraw.PANEL_BG);
+		// The sidebar pane behind the list is the background
 	}
 
 	@Override

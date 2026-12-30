@@ -68,6 +68,10 @@ public final class RenderedDocument {
 		}
 	}
 
+	/** Stable position within the rendered block/row anchor sequence. */
+	public record ScrollAnchor(int anchorIndex, int offsetInBlock) {
+	}
+
 	private final TextRow[] textRows;
 	private final Deco[] decos;
 	private final ImageOp[] images;
@@ -80,6 +84,7 @@ public final class RenderedDocument {
 	private final int layoutWidth;
 	private final long foldStateHash;
 	private final long configRevision;
+	private final int[] rowAnchors;
 
 	public RenderedDocument(
 			TextRow[] textRows,
@@ -94,6 +99,24 @@ public final class RenderedDocument {
 			int layoutWidth,
 			long foldStateHash,
 			long configRevision) {
+		this(textRows, decos, images, diagrams, hitRegions, anchorY, contentWidth, contentHeight,
+				contentVersion, layoutWidth, foldStateHash, configRevision, new int[0]);
+	}
+
+	public RenderedDocument(
+			TextRow[] textRows,
+			Deco[] decos,
+			ImageOp[] images,
+			DiagramOp[] diagrams,
+			HitRegion[] hitRegions,
+			Map<String, Integer> anchorY,
+			int contentWidth,
+			int contentHeight,
+			long contentVersion,
+			int layoutWidth,
+			long foldStateHash,
+			long configRevision,
+			int[] rowAnchors) {
 		this.textRows = textRows;
 		this.decos = decos;
 		this.images = images;
@@ -106,6 +129,32 @@ public final class RenderedDocument {
 		this.layoutWidth = layoutWidth;
 		this.foldStateHash = foldStateHash;
 		this.configRevision = configRevision;
+		this.rowAnchors = rowAnchors != null ? rowAnchors : new int[0];
+	}
+
+	public int[] rowAnchors() {
+		return rowAnchors;
+	}
+
+	public ScrollAnchor captureScrollAnchor(int scrollY) {
+		if (rowAnchors.length == 0) {
+			return new ScrollAnchor(0, Math.max(0, scrollY));
+		}
+		int lo = 0;
+		int hi = rowAnchors.length;
+		while (lo < hi) {
+			int mid = (lo + hi) >>> 1;
+			if (rowAnchors[mid] <= scrollY) lo = mid + 1;
+			else hi = mid;
+		}
+		int idx = Math.max(0, lo - 1);
+		return new ScrollAnchor(idx, Math.max(0, scrollY - rowAnchors[idx]));
+	}
+
+	public int resolveScrollAnchor(ScrollAnchor anchor) {
+		if (anchor == null || rowAnchors.length == 0) return 0;
+		int idx = Math.max(0, Math.min(anchor.anchorIndex(), rowAnchors.length - 1));
+		return Math.max(0, rowAnchors[idx] + anchor.offsetInBlock());
 	}
 
 	public TextRow[] textRows() {

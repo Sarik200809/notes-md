@@ -10,7 +10,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.util.FormattedCharSequence;
 
 /**
- * Clean centered modal confirmation dialog with Confirm and Cancel buttons.
+ * Smoked glass confirmation dialog with Confirm and Cancel buttons, centered over the live world.
  */
 public class ConfirmDialogScreen extends Screen {
 
@@ -58,10 +58,11 @@ public class ConfirmDialogScreen extends Screen {
 		int btnStartX = dialogX + (dialogW - totalButtonsW) / 2;
 		int btnY = dialogY + dialogH - PADDING - BUTTON_HEIGHT;
 
-		addRenderableWidget(new FlatButton(
+		FlatButton confirm = addRenderableWidget(new FlatButton(
 				btnStartX, btnY, BUTTON_WIDTH, BUTTON_HEIGHT,
 				Component.translatable("notes_md.confirm"),
 				btn -> handleConfirm()));
+		confirm.setStyle(FlatButton.Style.DANGER);
 		addRenderableWidget(new FlatButton(
 				btnStartX + BUTTON_WIDTH + BUTTON_GAP, btnY, BUTTON_WIDTH, BUTTON_HEIGHT,
 				Component.translatable("notes_md.cancel"),
@@ -85,8 +86,17 @@ public class ConfirmDialogScreen extends Screen {
 	}
 
 	@Override
+	public void extractBackground(GuiGraphicsExtractor gui, int mouseX, int mouseY, float partialTicks) {
+		// No blur and no dimming over a world: only the dialog itself is drawn
+		if (minecraft.level == null) {
+			super.extractBackground(gui, mouseX, mouseY, partialTicks);
+		} else {
+			minecraft.gui.hud.extractDeferredSubtitles();
+		}
+	}
+
+	@Override
 	public void extractRenderState(GuiGraphicsExtractor gui, int mouseX, int mouseY, float partialTicks) {
-		gui.fill(0, 0, width, height, 0x77000000);
 		GuiDraw.fillPanel(gui, dialogX, dialogY, dialogW, dialogH, GuiDraw.PANEL_BG_DARK, GuiDraw.BORDER_SUBTLE);
 
 		int centerX = dialogX + dialogW / 2;

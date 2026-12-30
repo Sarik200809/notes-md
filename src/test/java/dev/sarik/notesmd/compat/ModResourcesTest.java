@@ -129,7 +129,10 @@ class ModResourcesTest {
 				"notes_md.md.imagePlaceholder", "notes_md.md.imageLoading", "notes_md.md.imageFailed",
 				"notes_md.saveToObsidian", "notes_md.saveToObsidian.tooltip", "notes_md.global.tooltip",
 				"notes_md.md.footnote", "key.category.notes_md.keys", "key.notes_md.open",
-				"modmenu.summaryTranslation.notes_md", "modmenu.descriptionTranslation.notes_md");
+				"modmenu.summaryTranslation.notes_md", "modmenu.descriptionTranslation.notes_md",
+				"notes_md.search", "notes_md.scope.all", "notes_md.scope.obsidian", "notes_md.scope.world",
+				"notes_md.source", "notes_md.newPlus", "notes_md.insertCoords", "notes_md.insertChunk",
+				"notes_md.insertBiome");
 		for (String key : required) {
 			assertTrue(english.has(key), "en_us.json is missing " + key);
 		}

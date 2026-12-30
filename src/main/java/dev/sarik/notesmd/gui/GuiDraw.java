@@ -1,38 +1,45 @@
 package dev.sarik.notesmd.gui;
 
+import net.minecraft.ChatFormatting;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.network.chat.Component;
 
 /**
  * Shared drawing primitives and color tokens for Notes MD screens and widgets.
  */
 public final class GuiDraw {
 
-	public static final int PANEL_BG = 0xAA10131A;
-	public static final int PANEL_BG_DARK = 0xCC0B0E14;
-	public static final int PANEL_BG_HOVER = 0xBB1E2634;
-	public static final int PANEL_BG_SELECTED = 0xCC243248;
-	public static final int PANEL_BG_DISABLED = 0x770A0C10;
+	// Smoked black panes that float over the open world. Neutral greys, one ice blue for focus.
+	public static final int PANEL_BG = 0x7A000000;
+	public static final int PANEL_BG_READER = 0x85000000;
+	public static final int PANEL_BG_DARK = 0x94000000;
+	public static final int PANEL_BG_HOVER = 0x991C222C;
+	public static final int PANEL_BG_SELECTED = 0x99263244;
+	public static final int PANEL_BG_DISABLED = 0x55000000;
 
-	public static final int BORDER_SUBTLE = 0x66475569;
-	public static final int BORDER_DISABLED = 0x44334155;
-	public static final int BORDER_FOCUS = 0xFF7DD3FC;
-	public static final int BORDER_SELECTED = 0xFF93C5FD;
-	public static final int DIVIDER = 0x55334155;
+	public static final int BORDER_SUBTLE = 0x2EFFFFFF;
+	public static final int BORDER_HOVER = 0x66FFFFFF;
+	public static final int BORDER_DISABLED = 0x1AFFFFFF;
+	public static final int BORDER_FOCUS = 0xFF7CC8FF;
+	public static final int BORDER_SELECTED = 0xFFFFFFFF;
+	public static final int DIVIDER = 0x24FFFFFF;
 
-	public static final int SCROLLBAR_TRACK = 0x55090B10;
-	public static final int SCROLLBAR_THUMB = 0xAA94A3B8;
+	public static final int SCROLLBAR_TRACK = 0x44000000;
+	public static final int SCROLLBAR_THUMB = 0x88FFFFFF;
 
 	public static final int TEXT_PRIMARY = 0xFFFFFFFF;
-	public static final int TEXT_SECONDARY = 0xFFB8C0CC;
-	public static final int TEXT_MUTED = 0xFF8492A6;
-	public static final int TEXT_DISABLED = 0xFFA0A0A0;
-	public static final int TEXT_ACCENT = 0xFFFFD166;
-	public static final int TEXT_ERROR = 0xFFFF7070;
+	public static final int TEXT_SECONDARY = 0xFFC8CDD6;
+	public static final int TEXT_MUTED = 0xFFAEB5C1;
+	public static final int TEXT_DISABLED = 0xFF7D8590;
+	public static final int TEXT_LINK = 0xFF79C0FF;
+	public static final int TEXT_DONE = 0xFF7EE787;
+	public static final int TEXT_ACCENT = 0xFFF2CC60;
+	public static final int TEXT_ERROR = 0xFFFF7B72;
 
-	public static final int BANNER_WARN_BG = 0xCC4A3010;
-	public static final int BANNER_WARN_BORDER = 0xFFFFB74D;
-	public static final int BANNER_WARN_TEXT = 0xFFFFE082;
+	public static final int BANNER_WARN_BG = 0xAA3A270B;
+	public static final int BANNER_WARN_BORDER = 0xFFF2CC60;
+	public static final int BANNER_WARN_TEXT = 0xFFFDE68A;
 
 	private static final String ELLIPSIS = "...";
 
@@ -103,6 +110,31 @@ public final class GuiDraw {
 		if (!fitted.isEmpty()) {
 			gui.text(font, fitted, x, y, color, shadow);
 		}
+	}
+
+	/** A title in bold, cut short with an ellipsis to fit {@code maxWidth}. */
+	public static void drawBoldText(GuiGraphicsExtractor gui, Font font, String text, int x, int y, int maxWidth, int color) {
+		int width = maxWidth;
+		Component bold = bold(ellipsize(font, text, width));
+		// Bold glyphs are wider than the plain ones ellipsize measures
+		while (width > 0 && font.width(bold) > maxWidth) {
+			width -= 4;
+			bold = bold(ellipsize(font, text, width));
+		}
+		gui.text(font, bold, x, y, color, true);
+	}
+
+	private static Component bold(String text) {
+		return Component.literal(text).withStyle(ChatFormatting.BOLD);
+	}
+
+	/** A 6 by 7 pixel push pin, marking the pinned note. */
+	public static void drawPin(GuiGraphicsExtractor gui, int x, int y, int color) {
+		gui.fill(x + 1, y, x + 5, y + 1, color);
+		gui.fill(x + 2, y + 1, x + 4, y + 3, color);
+		gui.fill(x + 1, y + 3, x + 5, y + 4, color);
+		gui.fill(x, y + 4, x + 6, y + 5, color);
+		gui.fill(x + 2, y + 5, x + 4, y + 7, color);
 	}
 
 }

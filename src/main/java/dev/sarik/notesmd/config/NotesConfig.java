@@ -16,6 +16,7 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.JsonParseException;
 
 import dev.sarik.notesmd.NotesMd;
+import dev.sarik.notesmd.util.NoteGeometry;
 import dev.sarik.notesmd.util.StoragePaths;
 
 import net.fabricmc.loader.api.FabricLoader;
@@ -152,10 +153,10 @@ public final class NotesConfig {
 		clean.pinnedNoteY = normalizePosition(raw.pinnedNoteY, defaults.pinnedNoteY);
 
 		clean.pinnedWidthScale = (Double.isFinite(raw.pinnedWidthScale) && raw.pinnedWidthScale > 0.0)
-				? clamp(raw.pinnedWidthScale, 0.08, 0.95)
+				? NoteGeometry.roundScale(clamp(raw.pinnedWidthScale, 0.08, 0.95))
 				: defaults.pinnedWidthScale;
 		clean.pinnedHeightScale = (Double.isFinite(raw.pinnedHeightScale) && raw.pinnedHeightScale > 0.0)
-				? clamp(raw.pinnedHeightScale, 0.10, 1.0)
+				? NoteGeometry.roundScale(clamp(raw.pinnedHeightScale, 0.10, 1.0))
 				: defaults.pinnedHeightScale;
 
 		clean.vaultPath = raw.vaultPath != null ? raw.vaultPath.trim() : defaults.vaultPath;

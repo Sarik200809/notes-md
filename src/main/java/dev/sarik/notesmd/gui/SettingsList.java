@@ -20,8 +20,12 @@ public class SettingsList extends ContainerObjectSelectionList<SettingsList.Row>
 	private static final int PADDING = 6;
 	private static final int LINE_HEIGHT = 10;
 	private static final int CONTROL_HEIGHT = 20;
-	private static final int TEXT_COLOR = 0xffffffff;
-	private static final int DESCRIPTION_COLOR = 0xffb0b0b0;
+	private static final int TEXT_COLOR = 0xFFFFFFFF;
+	private static final int DESCRIPTION_COLOR = 0xFFAEB5C1;
+	private static final int HEADING_COLOR = 0xFFF2CC60;
+	private static final int PANE_BG = 0x85000000;
+	private static final int BORDER_SUBTLE = 0x2EFFFFFF;
+	private static final int ROW_SEPARATOR = 0x24FFFFFF;
 
 	private final Font font;
 
@@ -105,7 +109,8 @@ public class SettingsList extends ContainerObjectSelectionList<SettingsList.Row>
 
 	@Override
 	protected void extractListBackground(GuiGraphicsExtractor guiGraphics) {
-		guiGraphics.fill(getX(), getY(), getRight(), getBottom(), 0x90000000);
+		guiGraphics.fill(getX(), getY(), getRight(), getBottom(), PANE_BG);
+		guiGraphics.outline(getX(), getY(), getWidth(), getHeight(), BORDER_SUBTLE);
 	}
 
 	@Override
@@ -115,8 +120,8 @@ public class SettingsList extends ContainerObjectSelectionList<SettingsList.Row>
 	@Override
 	protected void extractScrollbar(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY) {
 		if (scrollable()) {
-			guiGraphics.fill(scrollBarX(), getY(), getRight(), getBottom(), 0x50000000);
-			guiGraphics.fill(scrollBarX(), scrollBarY(), getRight(), scrollBarY() + scrollerHeight(), 0xb0ffffff);
+			guiGraphics.fill(scrollBarX(), getY(), getRight(), getBottom(), 0x22000000);
+			guiGraphics.fill(scrollBarX(), scrollBarY(), getRight(), scrollBarY() + scrollerHeight(), 0x66FFFFFF);
 		}
 	}
 
@@ -167,10 +172,13 @@ public class SettingsList extends ContainerObjectSelectionList<SettingsList.Row>
 
 		@Override
 		public void extractContent(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, boolean isHovering, float partialTick) {
+			if (SettingsList.this.children().indexOf(this) > 0) {
+				guiGraphics.fill(getX() + PADDING, getY(), getRight() - PADDING, getY() + 1, ROW_SEPARATOR);
+			}
 			int x = getX() + PADDING;
 			int y = getY() + PADDING + 1;
 			// Headings stand out from the settings below them
-			int labelColor = description == null ? 0xffffe082 : TEXT_COLOR;
+			int labelColor = description == null ? HEADING_COLOR : TEXT_COLOR;
 			for (FormattedCharSequence line : labelLines) {
 				guiGraphics.text(font, line, x, y, labelColor, true);
 				y += LINE_HEIGHT;

@@ -3,6 +3,7 @@ package dev.sarik.notesmd.markdown;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.Comparator;
@@ -12,6 +13,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import dev.sarik.notesmd.config.NotesConfig;
 import dev.sarik.notesmd.markdown.RenderedDocument.*;
@@ -33,38 +35,116 @@ import net.minecraft.util.FormattedCharSequence;
 public final class MarkdownLayout {
 
 	public static final int MAX_TRANSCLUSION_DEPTH = 2;
+	private static final int TABLE_CELL_PAD = 4;
+	private static final int MAX_EMBED_CACHE_ENTRIES = 64;
+	private static final ConcurrentHashMap<Path, CachedEmbed> EMBED_CACHE = new ConcurrentHashMap<>();
+	private static final Object EMBED_CACHE_LOCK = new Object();
+
+	private record CachedEmbed(FileTime lastModified, long size, String content) {
+	}
+
+	public static void clearEmbedCache() {
+		EMBED_CACHE.clear();
+	}
+
+	private static void cacheEmbed(Path path, CachedEmbed value) {
+		synchronized (EMBED_CACHE_LOCK) {
+			if (!EMBED_CACHE.containsKey(path) && EMBED_CACHE.size() >= MAX_EMBED_CACHE_ENTRIES) {
+				Path first = EMBED_CACHE.keys().hasMoreElements() ? EMBED_CACHE.keys().nextElement() : null;
+				if (first != null) EMBED_CACHE.remove(first);
+			}
+			EMBED_CACHE.put(path, value);
+		}
+	}
+
+	/** Pure width allocator used by table layout and unit tests. Inputs are already measured. */
+	static int[] computeTableColumnWidths(int[] minWordWidths, int[] desiredWidths, int availableWidth,
+			int minColWidth, boolean allowStackFallback) {
+		if (minWordWidths == null || desiredWidths == null || minWordWidths.length != desiredWidths.length
+				|| minWordWidths.length == 0 || availableWidth <= 0) return null;
+		int cols = minWordWidths.length;
+		int[] minimums = new int[cols];
+		int[] desired = new int[cols];
+		long minSum = 0;
+		long desiredSum = 0;
+		for (int c = 0; c < cols; c++) {
+			minimums[c] = Math.max(1, Math.max(minColWidth, minWordWidths[c]));
+			desired[c] = Math.max(minimums[c], desiredWidths[c]);
+			minSum += minimums[c];
+			desiredSum += desired[c];
+		}
+		if (desiredSum <= availableWidth) return desired;
+		if (minSum <= availableWidth) {
+			int[] widths = minimums.clone();
+			int remaining = (int) (availableWidth - minSum);
+			long extraSum = 0;
+			for (int c = 0; c < cols; c++) extraSum += desired[c] - minimums[c];
+			if (extraSum == 0 || remaining == 0) return widths;
+			int distributed = 0;
+			int widestExtra = -1;
+			for (int c = 0; c < cols; c++) {
+				int extra = desired[c] - minimums[c];
+				if (extra > 0 && (widestExtra < 0 || extra > desired[widestExtra] - minimums[widestExtra])) widestExtra = c;
+				int share = (int) ((long) remaining * extra / extraSum);
+				widths[c] += share;
+				distributed += share;
+			}
+			if (widestExtra >= 0) widths[widestExtra] += remaining - distributed;
+			return widths;
+		}
+		if (allowStackFallback || availableWidth < cols) return null;
+		int[] widths = new int[cols];
+		long total = 0;
+		for (int value : desired) total += value;
+		int used = 0;
+		for (int c = 0; c < cols; c++) {
+			widths[c] = Math.max(1, (int) ((long) desired[c] * availableWidth / total));
+			used += widths[c];
+		}
+		while (used > availableWidth) {
+			int widest = 0;
+			for (int c = 1; c < cols; c++) if (widths[c] > widths[widest]) widest = c;
+			if (widths[widest] <= 1) return null;
+			widths[widest]--;
+			used--;
+		}
+		int largest = 0;
+		for (int c = 1; c < cols; c++) if (desired[c] > desired[largest]) largest = c;
+		widths[largest] += availableWidth - used;
+		return widths;
+	}
 
 	private static final int[] HEADING_COLORS = {
 			0xFFFFD166, // H1 - warm gold
 			0xFF8BE9FD, // H2 - cyan
 			0xFF50FA7B, // H3 - mint
-			0xFFBDB2FF, // H4 - lavender
+			0xFFD0D7DE, // H4 - cool silver
 			0xFFFFB86C, // H5 - peach
 			0xFFB0BEC5  // H6 - slate
 	};
 
 	private static final int COLOR_TEXT = 0xFFEAECEF;
-	private static final int COLOR_MUTED = 0xFF9AA4B2;
+	private static final int COLOR_MUTED = 0xFFAEB5C1;
 	private static final int COLOR_CODE_TEXT = 0xFFF2CC8F;
-	private static final int COLOR_CODE_BG = 0xCC222733;
-	private static final int COLOR_CODE_BLOCK_BG = 0xBB141821;
-	private static final int COLOR_CODE_BORDER = 0xFF384252;
+	private static final int COLOR_CODE_BG = 0x66000000;
+	private static final int COLOR_CODE_BLOCK_BG = 0x88000000;
+	private static final int COLOR_CODE_BORDER = 0x2EFFFFFF;
 	private static final int COLOR_HIGHLIGHT_TEXT = 0xFF1A1D24;
 	private static final int COLOR_HIGHLIGHT_BG = 0xDDFFE066;
 	private static final int COLOR_MATH_TEXT = 0xFF9CDCFE;
-	private static final int COLOR_MATH_BG = 0x771B273A;
-	private static final int COLOR_LINK = 0xFF6CB4FF;
-	private static final int COLOR_WIKILINK = 0xFFB392F0;
-	private static final int COLOR_WIKILINK_MISSING = 0xFF7B6B99;
+	private static final int COLOR_MATH_BG = 0x55000000;
+	private static final int COLOR_LINK = 0xFF79C0FF;
+	private static final int COLOR_WIKILINK = 0xFF79C0FF;
+	private static final int COLOR_WIKILINK_MISSING = 0xFF6B85A3;
 	private static final int COLOR_TAG_TEXT = 0xFF7DD3FC;
-	private static final int COLOR_TAG_BG = 0x881E3A5F;
+	private static final int COLOR_TAG_BG = 0x66000000;
 	private static final int COLOR_FOOTNOTE = 0xFF93C5FD;
-	private static final int COLOR_HR = 0x8864748B;
-	private static final int COLOR_QUOTE_BAR = 0xFF64748B;
-	private static final int COLOR_QUOTE_BG = 0x44222A36;
-	private static final int COLOR_TABLE_HEADER_BG = 0x99253042;
-	private static final int COLOR_TABLE_ZEBRA_BG = 0x441B222E;
-	private static final int COLOR_TABLE_BORDER = 0xAA475569;
+	private static final int COLOR_HR = 0x2EFFFFFF;
+	private static final int COLOR_QUOTE_BAR = 0x66FFFFFF;
+	private static final int COLOR_QUOTE_BG = 0x33000000;
+	private static final int COLOR_TABLE_HEADER_BG = 0x66000000;
+	private static final int COLOR_TABLE_ZEBRA_BG = 0x22000000;
+	private static final int COLOR_TABLE_BORDER = 0x2EFFFFFF;
 
 	public record Options(
 			boolean renderMarkdown,
@@ -116,7 +196,7 @@ public final class MarkdownLayout {
 			Map.entry("failure", new CalloutStyle(0xFFEF5350, "✘")),
 			Map.entry("danger", new CalloutStyle(0xFFFF5252, "⚡")),
 			Map.entry("bug", new CalloutStyle(0xFFF06292, "✦")),
-			Map.entry("example", new CalloutStyle(0xFFAB47BC, "❖")),
+			Map.entry("example", new CalloutStyle(0xFF56B6C2, "❖")),
 			Map.entry("quote", new CalloutStyle(0xFF9E9E9E, "❝"))
 	);
 
@@ -218,6 +298,7 @@ public final class MarkdownLayout {
 		final List<DiagramOp> diagrams = new ArrayList<>();
 		final List<HitRegion> hitRegions = new ArrayList<>();
 		final Map<String, Integer> anchorY = new HashMap<>();
+		final List<Integer> rowAnchors = new ArrayList<>();
 
 		int curY = 0;
 		int maxContentWidth = 0;
@@ -309,7 +390,14 @@ public final class MarkdownLayout {
 			}
 		}
 
+		void addRowAnchor(int y) {
+			if (rowAnchors.isEmpty() || rowAnchors.get(rowAnchors.size() - 1) != y) {
+				rowAnchors.add(y);
+			}
+		}
+
 		void layoutBlock(MdBlock block, int x, int availW, int listDepth) {
+			addRowAnchor(curY);
 			if (block instanceof MdBlock.Frontmatter fm) {
 				layoutFrontmatter(fm, x, availW);
 			} else if (block instanceof MdBlock.Heading h) {
@@ -371,8 +459,8 @@ public final class MarkdownLayout {
 			}
 
 			int boxH = Math.max(lh + 6, curY - startY);
-			decos.add(new Deco(x, startY, availW, boxH, 0x661C222E, false));
-			decos.add(new Deco(x, startY, availW, boxH, 0x88425066, true));
+			decos.add(new Deco(x, startY, availW, boxH, 0x55000000, false));
+			decos.add(new Deco(x, startY, availW, boxH, 0x2EFFFFFF, true));
 			trackWidth(x + availW);
 		}
 
@@ -414,7 +502,7 @@ public final class MarkdownLayout {
 					MermaidDiagram.LayoutResult lr = MermaidLayout.layout(parsed, mermaidMeasurer, availW - 4);
 					if (lr != null) {
 						int boxH = lr.height() + 4;
-						decos.add(new Deco(x, curY, availW, boxH, 0xBB10151E, false));
+						decos.add(new Deco(x, curY, availW, boxH, 0x88000000, false));
 						decos.add(new Deco(x, curY, availW, boxH, COLOR_CODE_BORDER, true));
 						diagrams.add(new DiagramOp(diagramIdSeq++, x + 2, curY + 2, Math.max(20, availW - 4), lr.height(), lr));
 						trackWidth(x + availW);
@@ -563,8 +651,8 @@ public final class MarkdownLayout {
 			}
 
 			int boxH = Math.max(lh + 4, curY - startY);
-			decos.add(new Deco(x, startY, availW, boxH, 0x44222A36, false));
-			decos.add(new Deco(x, startY, availW, boxH, 0x77475569, true));
+			decos.add(new Deco(x, startY, availW, boxH, 0x33000000, false));
+			decos.add(new Deco(x, startY, availW, boxH, 0x2EFFFFFF, true));
 			trackWidth(x + availW);
 		}
 
@@ -580,10 +668,10 @@ public final class MarkdownLayout {
 				int markerColor = COLOR_MUTED;
 				if (item.isTask()) {
 					switch (item.taskState()) {
-						case 'x', 'X' -> { marker = "[✔]"; markerColor = 0xFF66BB6A; }
-						case '/' -> { marker = "[◐]"; markerColor = 0xFFFFCA28; }
+						case 'x', 'X' -> { marker = "[✔]"; markerColor = 0xFF7EE787; }
+						case '/' -> { marker = "[◐]"; markerColor = 0xFFF2CC60; }
 						case '-' -> { marker = "[✘]"; markerColor = 0xFF9E9E9E; }
-						case '>' -> { marker = "[▸]"; markerColor = 0xFF6CB4FF; }
+						case '>' -> { marker = "[▸]"; markerColor = 0xFF79C0FF; }
 						default -> { marker = "[ ]"; markerColor = 0xFFCBD5E1; }
 					}
 				} else if (lb.ordered()) {
@@ -623,66 +711,40 @@ public final class MarkdownLayout {
 			int cols = tbl.headers().size();
 			if (cols == 0) return;
 
-			// Narrow HUD fallback: stack each row vertically
-			if (options.hudMode() && (availW < 180 || cols * 42 > availW)) {
-				layoutTableStacked(tbl, x, availW);
-				return;
-			}
-
-			int cellPadX = 4;
+			int cellPadX = TABLE_CELL_PAD;
 			int cellPadY = 3;
 
-			// Measure natural column widths
-			int[] natW = new int[cols];
+			int[] minWordW = new int[cols];
+			int[] desiredW = new int[cols];
 			Style headerMeasureStyle = Style.EMPTY.withBold(true);
 			for (int c = 0; c < cols; c++) {
-				natW[c] = Math.max(24, styledWidth(InlineSpan.toPlainText(tbl.headers().get(c)), headerMeasureStyle) + cellPadX * 2);
+				String value = InlineSpan.toPlainText(tbl.headers().get(c));
+				int width = styledWidth(value, headerMeasureStyle) + cellPadX * 2;
+				desiredW[c] = Math.max(desiredW[c], width);
+				minWordW[c] = Math.max(minWordW[c], longestWordWidth(value, headerMeasureStyle) + cellPadX * 2);
 			}
 			for (List<List<InlineSpan>> row : tbl.rows()) {
 				for (int c = 0; c < Math.min(cols, row.size()); c++) {
-					int w = styledWidth(InlineSpan.toPlainText(row.get(c)), Style.EMPTY) + cellPadX * 2;
-					if (w > natW[c]) natW[c] = w;
+					String value = InlineSpan.toPlainText(row.get(c));
+					int width = styledWidth(value, Style.EMPTY) + cellPadX * 2;
+					desiredW[c] = Math.max(desiredW[c], width);
+					minWordW[c] = Math.max(minWordW[c], longestWordWidth(value, Style.EMPTY) + cellPadX * 2);
 				}
 			}
-
-			int sumW = 0;
-			for (int w : natW) sumW += w;
-			int[] colW = new int[cols];
+			int minColWidth = 16;
+			for (int c = 0; c < cols; c++) minWordW[c] = Math.max(minColWidth, minWordW[c]);
+			int[] colW = computeTableColumnWidths(minWordW, desiredW, availW, minColWidth, options.hudMode());
+			if (colW == null) {
+				layoutTableStacked(tbl, x, availW);
+				return;
+			}
 			int tableW;
-			if (sumW <= availW) {
-				System.arraycopy(natW, 0, colW, 0, cols);
-				tableW = sumW;
-			} else {
-				// Proportionally shrink columns to fit availW
-				int minColW = Math.max(18, Math.min(34, availW / cols));
-				int remaining = availW;
-				for (int c = 0; c < cols; c++) {
-					int scaled = Math.max(minColW, (int) Math.floor((double) natW[c] * availW / sumW));
-					colW[c] = scaled;
-					remaining -= scaled;
-				}
-				// Distribute rounding remainder
-				int idx = 0;
-				while (remaining > 0 && cols > 0) {
-					colW[idx % cols]++;
-					remaining--;
-					idx++;
-				}
-				while (remaining < 0 && cols > 0) {
-					int widest = 0;
-					for (int c = 1; c < cols; c++) {
-						if (colW[c] > colW[widest]) widest = c;
-					}
-					if (colW[widest] <= minColW) break;
-					colW[widest]--;
-					remaining++;
-				}
-				tableW = 0;
-				for (int w : colW) tableW += w;
-			}
+			tableW = 0;
+			for (int w : colW) tableW += w;
 
 			int tableTop = curY;
 			// Header row
+			addRowAnchor(curY);
 			int headerH = layoutTableRow(tbl.headers(), tbl.alignments(), colW, x, curY, cellPadX, cellPadY, true);
 			decos.add(new Deco(x, curY, tableW, headerH, COLOR_TABLE_HEADER_BG, false));
 			curY += headerH;
@@ -691,13 +753,14 @@ public final class MarkdownLayout {
 			// Body rows
 			for (int r = 0; r < tbl.rows().size(); r++) {
 				int rowY = curY;
+				addRowAnchor(rowY);
 				int rowH = layoutTableRow(tbl.rows().get(r), tbl.alignments(), colW, x, rowY, cellPadX, cellPadY, false);
 				if (r % 2 == 1) {
 					decos.add(new Deco(x, rowY, tableW, rowH, COLOR_TABLE_ZEBRA_BG, false));
 				}
 				curY += rowH;
 				if (r < tbl.rows().size() - 1) {
-					decos.add(new Deco(x, curY, tableW, 1, 0x66475569, false));
+					decos.add(new Deco(x, curY, tableW, 1, 0x24FFFFFF, false));
 				}
 			}
 
@@ -706,7 +769,7 @@ public final class MarkdownLayout {
 			int cx = x;
 			for (int c = 0; c < cols - 1; c++) {
 				cx += colW[c];
-				decos.add(new Deco(cx, tableTop, 1, totalH, 0x66475569, false));
+				decos.add(new Deco(cx, tableTop, 1, totalH, 0x24FFFFFF, false));
 			}
 			decos.add(new Deco(x, tableTop, tableW, totalH, COLOR_TABLE_BORDER, true));
 			trackWidth(x + tableW);
@@ -747,11 +810,20 @@ public final class MarkdownLayout {
 			return maxBottom - rowTop;
 		}
 
+		private int longestWordWidth(String value, Style style) {
+			int widest = 0;
+			for (String word : value.split("\\s+")) {
+				if (!word.isEmpty()) widest = Math.max(widest, styledWidth(word, style));
+			}
+			return widest;
+		}
+
 		private void layoutTableStacked(MdBlock.Table tbl, int x, int availW) {
 			int cols = tbl.headers().size();
 			for (int r = 0; r < tbl.rows().size(); r++) {
 				List<List<InlineSpan>> row = tbl.rows().get(r);
 				int blockTop = curY;
+				addRowAnchor(blockTop);
 				curY += 2;
 				for (int c = 0; c < cols; c++) {
 					String hText = InlineSpan.toPlainText(tbl.headers().get(c));
@@ -763,7 +835,7 @@ public final class MarkdownLayout {
 					layoutInlines(combined, x + 4, Math.max(30, availW - 8), Style.EMPTY.withColor(COLOR_TEXT), COLOR_TEXT);
 				}
 				curY += 2;
-				decos.add(new Deco(x, blockTop, availW, curY - blockTop, r % 2 == 0 ? 0x551C2430 : 0x33141A24, false));
+				decos.add(new Deco(x, blockTop, availW, curY - blockTop, r % 2 == 0 ? 0x44000000 : 0x22000000, false));
 				curY += 2;
 			}
 			trackWidth(x + availW);
@@ -857,10 +929,18 @@ public final class MarkdownLayout {
 		private void layoutNoteTransclusion(MdBlock.EmbedBlock emb, Path targetPath, int x, int availW) {
 			String text;
 			try {
-				if (Files.size(targetPath) > MarkdownParser.MAX_PARSE_BYTES) {
+				FileTime modified = Files.getLastModifiedTime(targetPath);
+				long size = Files.size(targetPath);
+				if (size > MarkdownParser.MAX_PARSE_BYTES) {
 					return;
 				}
-				text = TextFiles.read(targetPath);
+				CachedEmbed cached = EMBED_CACHE.get(targetPath);
+				if (cached != null && cached.size() == size && cached.lastModified().equals(modified)) {
+					text = cached.content();
+				} else {
+					text = TextFiles.read(targetPath);
+					cacheEmbed(targetPath, new CachedEmbed(modified, size, text));
+				}
 			} catch (IOException e) {
 				return;
 			}
@@ -898,7 +978,7 @@ public final class MarkdownLayout {
 			curY += 4;
 
 			int boxH = Math.max(lh + 8, curY - startY);
-			decos.add(new Deco(x, startY, availW, boxH, 0x44262038, false));
+			decos.add(new Deco(x, startY, availW, boxH, 0x44000000, false));
 			decos.add(new Deco(x, startY, 2, boxH, COLOR_WIKILINK, false));
 			trackWidth(x + availW);
 		}
@@ -1159,7 +1239,8 @@ public final class MarkdownLayout {
 					options.contentVersion(),
 					rootWidth,
 					foldHash,
-					options.configRevision());
+					options.configRevision(),
+					rowAnchors.stream().mapToInt(Integer::intValue).toArray());
 		}
 	}
 

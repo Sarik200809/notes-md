@@ -1,26 +1,92 @@
 package dev.sarik.notesmd.gui;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.Deque;
+import java.util.List;
+import java.util.Locale;
+
 import dev.sarik.notesmd.NotesMd;
 import dev.sarik.notesmd.config.NotesConfig;
+import dev.sarik.notesmd.markdown.MdImages;
 import dev.sarik.notesmd.note.Note;
+import dev.sarik.notesmd.note.NoteIndex;
 import dev.sarik.notesmd.note.NoteScope;
 import dev.sarik.notesmd.util.NotesToast;
 
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.KeyEvent;
+import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
+import net.minecraft.util.FormattedCharSequence;
 
-/** The list of notes with the actions for the selected one. */
+/**
+ * The notes Workspace: a searchable list of notes beside a reader for the selected one, as separate
+ * panes floating over the world.
+ */
 public class NoteListScreen extends Screen {
 
+	private static final int MARGIN = 12;
+	private static final int TOP_Y = 10;
+	private static final int TOP_HEIGHT = 20;
+	private static final int PANE_Y = 38;
+	private static final int PANE_GAP = 8;
+	private static final int NARROW_WIDTH = 440;
+	private static final int NARROW_SIDEBAR = 130;
+	private static final int LIST_Y = PANE_Y + 48;
+	private static final int ACTION_HEIGHT = 16;
+	private static final int BANNER_HEIGHT = 22;
+	private static final int DISK_CHECK_TICKS = 20;
+
+	private enum ScopeFilter {
+		ALL, GLOBAL, WORLD
+	}
+
 	private final Screen parent;
+	private final Deque<Note> backStack = new ArrayDeque<>();
+	// Scroll positions of the notes in backStack
+	private final Deque<Double> scrollStack = new ArrayDeque<>();
+
+	// Kept here because every return to this screen rebuilds the widgets
+	private List<Note> notes = List.of();
+	private Note activeNote;
+	// The note whose missing link is being written in the editor
+	private Note linkOrigin;
+	private String query = "";
+	private ScopeFilter scopeFilter = ScopeFilter.ALL;
+	private double listScroll;
+	private double readerScroll;
+	private int deletedIndex;
+	private boolean revealSelection;
+	private boolean vaultMissing;
+	private boolean changedOnDisk;
+	private boolean inVault;
+	private int ticks;
+
+	private NoteTitleBox searchBox;
 	private NoteListWidget list;
-	private FlatButton viewButton;
+	private MarkdownView markdownView;
+	private ScopeTab[] tabs;
+	private FlatButton newButton;
+	private FlatButton backButton;
+	private FlatButton pinButton;
 	private FlatButton editButton;
+	private FlatButton obsidianButton;
 	private FlatButton copyButton;
 	private FlatButton deleteButton;
-	private FlatButton pinButton;
-	private boolean vaultMissing;
+	private FlatButton reloadButton;
+
+	private int sidebarWidth;
+	private int readerX;
+	private int readerWidth;
+	private int headerBottom;
+	private int titleWidth;
 
 	public NoteListScreen() {
 		this(null);
@@ -31,129 +97,479 @@ public class NoteListScreen extends Screen {
 		this.parent = parent;
 	}
 
-	@Override
-	protected void init() {
-		// Kept so that coming back from another screen does not lose the place in the list
-		NoteListWidget previous = list;
+	/** The note shown in the reader, or null. */
+	public Note getSelectedNote() {
+		return activeNote;
+	}
 
-		// The usual spacing needs 255 pixels; the smallest window has 240, so close the gaps there
-		boolean compact = height < 255;
-		int firstY = compact ? 64 : 75;
-		int step = compact ? 24 : 25;
-
-		addButton(40, "notes_md.new", () -> minecraft.gui.setScreen(new NoteEditScreen(this, null)));
-		viewButton = addButton(firstY, "notes_md.view", this::viewSelected);
-		editButton = addButton(firstY + step, "notes_md.edit", this::editSelected);
-		copyButton = addButton(firstY + step * 2, "notes_md.copy", this::copySelected);
-		deleteButton = addButton(firstY + step * 3, "notes_md.delete", this::deleteSelected);
-		pinButton = addButton(firstY + step * 4, "notes_md.pin", this::togglePinSelected);
-		addButton(height - 55, "notes_md.settings", () -> minecraft.gui.setScreen(new NotesConfigScreen(this)));
-		addButton(height - 30, "notes_md.cancel", this::onClose);
-
-		vaultMissing = NoteScope.isVaultMissing();
-		list = addRenderableWidget(new NoteListWidget(this, minecraft, 130, 40, width - 140, height - 50));
-		if (previous == null) {
-			refreshList();
-		} else {
-			list.populate(previous.selectedPath(), previous.scrollAmount());
-			updateButtons();
+	/** Shows {@code note} in the reader, such as the one the editor has just saved. */
+	public void selectAndShow(Note note) {
+		if (note == null) {
+			return;
+		}
+		if (linkOrigin != null && !linkOrigin.equals(note)) {
+			backStack.push(linkOrigin);
+			scrollStack.push(readerScroll);
+			readerScroll = 0.0;
+		} else if (!note.equals(activeNote)) {
+			backStack.clear();
+			scrollStack.clear();
+			readerScroll = 0.0;
+		}
+		linkOrigin = null;
+		activeNote = note;
+		if (!matches(note)) {
+			query = "";
+			scopeFilter = ScopeFilter.ALL;
+		}
+		revealSelection = true;
+		if (minecraft.gui.screen() == this) {
+			rebuildWidgets();
 		}
 	}
 
-	private FlatButton addButton(int y, String key, Runnable action) {
-		return addRenderableWidget(new FlatButton(10, y, 110, 20, Component.translatable(key), button -> action.run()));
+	// Layout
+
+	@Override
+	protected void init() {
+		linkOrigin = null;
+		sidebarWidth = width < NARROW_WIDTH ? NARROW_SIDEBAR : Math.min(200, Math.max(150, width / 3));
+		readerX = MARGIN + sidebarWidth + PANE_GAP;
+		readerWidth = width - readerX - MARGIN;
+
+		int right = width - MARGIN;
+		int closeWidth = TOP_HEIGHT;
+		int settingsWidth = textWidth("notes_md.settings") + 14;
+		int newWidth = textWidth("notes_md.newPlus") + 14;
+		int closeX = right - closeWidth;
+		int settingsX = closeX - 4 - settingsWidth;
+		int newX = settingsX - 4 - newWidth;
+		newButton = addButton(newX, TOP_Y, newWidth, TOP_HEIGHT, "notes_md.newPlus",
+				() -> minecraft.gui.setScreen(new NoteEditScreen(this, null)));
+		addButton(settingsX, TOP_Y, settingsWidth, TOP_HEIGHT, "notes_md.settings",
+				() -> minecraft.gui.setScreen(new NotesConfigScreen(this)));
+		addButton(closeX, TOP_Y, closeWidth, TOP_HEIGHT, "notes_md.close", this::onClose);
+
+		searchBox = addRenderableWidget(new NoteTitleBox(font, MARGIN + 7, PANE_Y + 7, sidebarWidth - 14, 18,
+				Component.translatable("notes_md.search")));
+		searchBox.setHint(Component.translatable("notes_md.search").withColor(GuiDraw.TEXT_MUTED & 0xFFFFFF));
+		searchBox.setValue(query);
+		searchBox.setResponder(this::onSearch);
+
+		loadNotes();
+		addTabs();
+
+		list = addRenderableWidget(new NoteListWidget(this, minecraft, MARGIN + 1, LIST_Y,
+				sidebarWidth - 2, Math.max(28, height - MARGIN - 1 - LIST_Y)));
+
+		backButton = addAction("notes_md.back", this::goBack);
+		pinButton = addAction("notes_md.pin", this::togglePin);
+		editButton = addAction("notes_md.edit", this::editSelected);
+		obsidianButton = addAction("notes_md.scope.obsidian", () -> activeNote.openInObsidian());
+		obsidianButton.setTooltip(Tooltip.create(Component.translatable("notes_md.openInObsidian")));
+		copyButton = addAction("notes_md.copy", this::copySelected);
+		deleteButton = addAction("notes_md.delete", this::deleteSelected);
+		deleteButton.setStyle(FlatButton.Style.DANGER);
+		deleteButton.setFrameless(true);
+
+		markdownView = addRenderableWidget(new MarkdownView(minecraft, this, readerX + 1, PANE_Y + 34,
+				readerWidth - 2, Math.max(20, height - PANE_Y - MARGIN - 35)));
+		markdownView.setDrawBackground(false);
+		markdownView.setWikiLinkHandler(this::handleWikiLink);
+		reloadButton = addButton(0, 0, textWidth("notes_md.reload") + 12, 18, "notes_md.reload", this::reload);
+
+		syncActiveNote();
+		list.populate(visibleNotes(), activeNote, listScroll, revealSelection);
+		revealSelection = false;
+		showActiveNote();
+		markdownView.setScrollAmount(readerScroll);
 	}
 
-	/** Reloads the list from the start, with nothing selected. */
-	private void refreshList() {
-		list.populate(null, 0.0);
-		updateButtons();
+	/** The box keeps the cursor out of the search field, so that the shortcut keys work at once. */
+	@Override
+	protected void setInitialFocus() {
 	}
 
-	/** Reloads the list after files changed, keeping the selection and scroll position. */
+	private int textWidth(String key) {
+		return font.width(Component.translatable(key));
+	}
+
+	private FlatButton addButton(int x, int y, int width, int height, String key, Runnable action) {
+		return addRenderableWidget(new FlatButton(x, y, width, height, Component.translatable(key), button -> action.run()));
+	}
+
+	/** A button in the reader's header, placed by {@link #layoutReader()}. */
+	private FlatButton addAction(String key, Runnable action) {
+		FlatButton button = addButton(0, 0, 20, ACTION_HEIGHT, key, action);
+		button.setStyle(FlatButton.Style.GHOST);
+		return button;
+	}
+
+	private void addTabs() {
+		String globalKey = NoteScope.isVaultActive() ? "notes_md.scope.obsidian" : "notes_md.scope.global";
+		String[] keys = { "notes_md.scope.all", globalKey, "notes_md.scope.world" };
+		int total = 0;
+		for (String key : keys) {
+			total += textWidth(key) + 2;
+		}
+		int gap = Math.max(2, Math.min(12, (sidebarWidth - 14 - total) / 2));
+		int x = MARGIN + 7;
+		tabs = new ScopeTab[keys.length];
+		for (ScopeFilter filter : ScopeFilter.values()) {
+			int i = filter.ordinal();
+			int tabWidth = textWidth(keys[i]) + 2;
+			tabs[i] = addRenderableWidget(new ScopeTab(x, PANE_Y + 30, tabWidth, Component.translatable(keys[i]),
+					() -> selectScope(filter)));
+			tabs[i].selected = filter == scopeFilter;
+			x += tabWidth + gap;
+		}
+	}
+
+	/** Places the header buttons, the banner and the text of the reader for the note now shown. */
+	private void layoutReader() {
+		boolean shown = activeNote != null;
+		backButton.visible = shown && !backStack.isEmpty();
+		pinButton.visible = shown;
+		editButton.visible = shown;
+		obsidianButton.visible = shown && inVault;
+		copyButton.visible = shown;
+		deleteButton.visible = shown;
+		pinButton.setMessage(Component.translatable(shown && activeNote.isPinned() ? "notes_md.unpin" : "notes_md.pin"));
+
+		List<FlatButton> actions = new ArrayList<>();
+		int total = 0;
+		for (FlatButton button : new FlatButton[] { backButton, pinButton, editButton, obsidianButton, copyButton, deleteButton }) {
+			if (button.visible) {
+				button.setWidth(font.width(button.getMessage()) + 10);
+				total += button.getWidth() + 1;
+				actions.add(button);
+			}
+		}
+
+		int right = readerX + readerWidth - 5;
+		if (total <= readerWidth - 110) {
+			// Beside the title
+			int x = right - total;
+			titleWidth = x - readerX - 16;
+			for (FlatButton button : actions) {
+				button.setPosition(x, PANE_Y + 7);
+				x += button.getWidth() + 1;
+			}
+			headerBottom = PANE_Y + 32;
+		} else {
+			// Below the title, on as many rows as it takes
+			titleWidth = readerWidth - 20;
+			int x = readerX + 5;
+			int y = PANE_Y + 30;
+			for (FlatButton button : actions) {
+				if (x + button.getWidth() > right && x > readerX + 5) {
+					x = readerX + 5;
+					y += ACTION_HEIGHT + 1;
+				}
+				button.setPosition(x, y);
+				x += button.getWidth() + 1;
+			}
+			headerBottom = shown ? y + ACTION_HEIGHT + 3 : PANE_Y + 32;
+		}
+
+		boolean banner = shown && changedOnDisk;
+		reloadButton.visible = banner;
+		reloadButton.active = banner;
+		reloadButton.setPosition(readerX + readerWidth - 6 - reloadButton.getWidth(), headerBottom + 3);
+
+		int textY = headerBottom + 1 + (banner ? BANNER_HEIGHT + 2 : 0);
+		markdownView.visible = shown;
+		markdownView.active = shown;
+		markdownView.setRectangle(readerWidth - 2, Math.max(20, height - MARGIN - 1 - textY), readerX + 1, textY);
+		markdownView.refreshScrollAmount();
+	}
+
+	// The list
+
+	private void loadNotes() {
+		vaultMissing = NoteScope.isVaultMissing();
+		List<Note> loaded = new ArrayList<>(Note.listCurrentNotes());
+		// Stable, so the rest stay newest first
+		loaded.sort(Comparator.comparing((Note note) -> !note.isPinned()));
+		notes = loaded;
+	}
+
+	private boolean matches(Note note) {
+		boolean global = note.getScope() == NoteScope.GLOBAL;
+		if (scopeFilter == ScopeFilter.GLOBAL && !global || scopeFilter == ScopeFilter.WORLD && global) {
+			return false;
+		}
+		String needle = query.trim().toLowerCase(Locale.ROOT);
+		if (needle.isEmpty()) {
+			return true;
+		}
+		String folder = note.getRelativeFolder() == null ? "" : note.getRelativeFolder();
+		return (folder + note.getTitle()).toLowerCase(Locale.ROOT).contains(needle);
+	}
+
+	private List<Note> visibleNotes() {
+		return notes.stream().filter(this::matches).toList();
+	}
+
+	private void onSearch(String text) {
+		if (text.equals(query)) {
+			return;
+		}
+		query = text;
+		list.populate(visibleNotes(), activeNote, 0.0, false);
+	}
+
+	private void selectScope(ScopeFilter filter) {
+		scopeFilter = filter;
+		for (ScopeFilter each : ScopeFilter.values()) {
+			tabs[each.ordinal()].selected = each == filter;
+		}
+		list.populate(visibleNotes(), activeNote, 0.0, false);
+	}
+
+	/** Reloads the list after files changed, keeping the selection and both scroll positions. */
 	public void refreshFromWatcher() {
 		if (list == null) {
 			return;
 		}
-		vaultMissing = NoteScope.isVaultMissing();
-		list.populate(list.selectedPath(), list.scrollAmount());
-		updateButtons();
+		Note before = activeNote;
+		double listPosition = list.scrollAmount();
+		double readerPosition = markdownView.scrollAmount();
+		loadNotes();
+		syncActiveNote();
+		list.populate(visibleNotes(), activeNote, listPosition, false);
+		if (activeNote != null && activeNote.equals(before)) {
+			changedOnDisk = false;
+			inVault = NoteScope.obsidianVaultFor(activeNote.getDiskPath()) != null;
+			layoutReader();
+			markdownView.reloadNotePreservingScroll(activeNote);
+			markdownView.setScrollAmount(readerPosition);
+		} else {
+			showActiveNote();
+		}
 	}
 
-	void updateButtons() {
-		if (pinButton == null) {
+	/**
+	 * Points the reader at an up to date copy of its note, or at another one if it is gone. With no
+	 * note yet, takes the first of the list, which is the pinned one if there is a pinned note.
+	 */
+	private void syncActiveNote() {
+		if (activeNote != null) {
+			Path path = activeNote.getDiskPath();
+			if (path == null || Files.exists(path)) {
+				activeNote = current(activeNote);
+				return;
+			}
+			activeNote = null;
+		}
+		readerScroll = 0.0;
+		List<Note> visible = visibleNotes();
+		if (!visible.isEmpty()) {
+			activeNote = current(visible.get(Math.max(0, Math.min(deletedIndex, visible.size() - 1))));
+		}
+		deletedIndex = 0;
+	}
+
+	/**
+	 * The object to use for a note: the pinned one for the pinned note, so that ticking a task here
+	 * also shows on the HUD, otherwise the one just listed.
+	 */
+	private Note current(Note note) {
+		Note best = note;
+		for (Note listed : notes) {
+			if (listed.equals(note)) {
+				best = listed;
+				break;
+			}
+		}
+		if (best.isPinned()) {
+			best = NotesMd.pinnedNote;
+		}
+		if (best.isChangedOnDisk()) {
+			best.reloadFromDisk();
+		}
+		return best;
+	}
+
+	// The reader
+
+	private void showActiveNote() {
+		changedOnDisk = false;
+		inVault = false;
+		if (activeNote != null) {
+			activeNote.ensureLoaded();
+			if (activeNote.isLoadFailed()) {
+				NotesToast.readFailed(activeNote.getTitle());
+			}
+			inVault = NoteScope.obsidianVaultFor(activeNote.getDiskPath()) != null;
+		}
+		layoutReader();
+		if (activeNote != null) {
+			markdownView.setNote(activeNote, true);
+		}
+	}
+
+	/** A note was picked in the list. */
+	void onRowSelected(Note note) {
+		if (note.equals(activeNote)) {
 			return;
 		}
-		Note selected = selectedNote();
-		boolean enabled = selected != null;
-		viewButton.active = enabled;
-		editButton.active = enabled;
-		copyButton.active = enabled;
-		deleteButton.active = enabled;
-		pinButton.active = enabled;
-		pinButton.setMessage(Component.translatable(enabled && selected.isPinned() ? "notes_md.unpin" : "notes_md.pin"));
+		backStack.clear();
+		scrollStack.clear();
+		activeNote = current(note);
+		showActiveNote();
 	}
 
-	private Note selectedNote() {
-		NoteListRow row = list != null ? list.getSelected() : null;
-		return row != null ? row.getNote() : null;
-	}
-
+	/** Opens the selected note on its own, for a double click or Enter. */
 	void viewSelected() {
-		Note selected = selectedNote();
-		if (selected == null) {
+		if (activeNote == null) {
 			return;
 		}
-		selected.ensureLoaded();
-		if (NotesConfig.useInGameViewer || !selected.tryOpenExternal()) {
-			minecraft.gui.setScreen(new NoteViewScreen(this, selected));
+		activeNote.ensureLoaded();
+		if (NotesConfig.useInGameViewer || !activeNote.tryOpenExternal()) {
+			minecraft.gui.setScreen(new NoteViewScreen(this, activeNote));
 		}
+	}
+
+	private void handleWikiLink(String target, String anchor, boolean isBlockAnchor) {
+		if (activeNote == null) {
+			return;
+		}
+		if ((target == null || target.isEmpty()) && anchor != null) {
+			markdownView.scrollToAnchor(anchor, isBlockAnchor);
+			return;
+		}
+
+		Path currentDir = activeNote.getCanonicalPath() != null ? activeNote.getCanonicalPath().getParent() : null;
+		Path resolved = NoteIndex.INSTANCE.resolveNote(target, currentDir);
+		if (resolved == null) {
+			// Nothing is written unless the player saves the new note
+			linkOrigin = activeNote;
+			minecraft.gui.setScreen(NoteEditScreen.forUnsavedNote(this, Note.forMissingLink(target, activeNote)));
+			return;
+		}
+
+		backStack.push(activeNote);
+		scrollStack.push(markdownView.scrollAmount());
+		activeNote = current(Note.fromPath(resolved));
+		showActiveNote();
+		list.highlight(activeNote);
+		if (anchor != null && !anchor.isEmpty()) {
+			markdownView.scrollToAnchor(anchor, isBlockAnchor);
+		}
+	}
+
+	private void goBack() {
+		if (backStack.isEmpty()) {
+			return;
+		}
+		activeNote = current(backStack.pop());
+		double scroll = scrollStack.pop();
+		showActiveNote();
+		list.highlight(activeNote);
+		markdownView.setScrollAmount(scroll);
+	}
+
+	private void reload() {
+		if (activeNote == null) {
+			return;
+		}
+		activeNote.reloadFromDisk();
+		changedOnDisk = false;
+		layoutReader();
+		markdownView.reloadNotePreservingScroll(activeNote);
 	}
 
 	private void editSelected() {
-		Note selected = selectedNote();
-		if (selected == null) {
+		if (activeNote == null) {
 			return;
 		}
-		selected.ensureLoaded();
-		if (NotesConfig.useInGameEditor || !selected.tryOpenExternal()) {
-			minecraft.gui.setScreen(new NoteEditScreen(this, selected));
+		activeNote.ensureLoaded();
+		if (NotesConfig.useInGameEditor || !activeNote.tryOpenExternal()) {
+			minecraft.gui.setScreen(new NoteEditScreen(this, activeNote));
 		}
+	}
+
+	private void togglePin() {
+		if (activeNote == null) {
+			return;
+		}
+		if (activeNote.isPinned()) {
+			NotesMd.pinnedNote = null;
+		} else {
+			activeNote.ensureLoaded();
+			NotesMd.pinnedNote = activeNote;
+		}
+		loadNotes();
+		activeNote = current(activeNote);
+		list.populate(visibleNotes(), activeNote, list.scrollAmount(), false);
+		layoutReader();
+		markdownView.reloadNotePreservingScroll(activeNote);
 	}
 
 	private void copySelected() {
-		Note selected = selectedNote();
-		if (selected == null) {
+		if (activeNote == null) {
 			return;
 		}
-		selected.ensureLoaded();
-		if (!selected.copy()) {
-			NotesToast.saveFailed(selected.getTitle());
+		activeNote.ensureLoaded();
+		if (!activeNote.copy()) {
+			NotesToast.saveFailed(activeNote.getTitle());
 		}
-		refreshList();
+		loadNotes();
+		list.populate(visibleNotes(), activeNote, list.scrollAmount(), false);
 	}
 
 	private void deleteSelected() {
-		Note selected = selectedNote();
-		if (selected == null) {
+		if (activeNote == null) {
 			return;
 		}
-		minecraft.gui.setScreen(new ConfirmDialogScreen(this, Component.literal(selected.getTitle()),
-				ConfirmDialogScreen.deleteQuestion(selected), selected::delete));
+		Note doomed = activeNote;
+		minecraft.gui.setScreen(new ConfirmDialogScreen(this, Component.literal(doomed.getTitle()),
+				ConfirmDialogScreen.deleteQuestion(doomed), () -> {
+					deletedIndex = Math.max(0, visibleNotes().indexOf(doomed));
+					doomed.delete();
+					// Back to where a link was followed from, otherwise the neighbour in the list
+					activeNote = backStack.isEmpty() ? null : backStack.pop();
+					readerScroll = scrollStack.isEmpty() ? 0.0 : scrollStack.pop();
+				}));
 	}
 
-	private void togglePinSelected() {
-		Note selected = selectedNote();
-		if (selected == null) {
-			return;
+	// Events
+
+	@Override
+	public boolean keyPressed(KeyEvent event) {
+		if (getFocused() != searchBox && !event.hasControlDownWithQuirk() && !event.hasAltDown()) {
+			int key = event.shortcutKey();
+			if (key == '/') {
+				setFocused(searchBox);
+				return true;
+			}
+			if (key == 'e' && activeNote != null) {
+				editSelected();
+				return true;
+			}
+			if (key == 'p' && activeNote != null) {
+				togglePin();
+				return true;
+			}
 		}
-		if (selected.isPinned()) {
-			NotesMd.pinnedNote = null;
-			refreshList();
-		} else {
-			selected.ensureLoaded();
-			NotesMd.pinnedNote = selected;
-			minecraft.gui.setScreen(null);
+		return super.keyPressed(event);
+	}
+
+	@Override
+	public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+		// A click anywhere else leaves the search box, so that the shortcut keys work again
+		if (getFocused() == searchBox && !searchBox.isMouseOver(event.x(), event.y())) {
+			setFocused(null);
+		}
+		return super.mouseClicked(event, doubleClick);
+	}
+
+	@Override
+	public void tick() {
+		if (++ticks % DISK_CHECK_TICKS == 0 && !changedOnDisk && activeNote != null && activeNote.isChangedOnDisk()) {
+			changedOnDisk = true;
+			layoutReader();
 		}
 	}
 
@@ -163,13 +579,118 @@ public class NoteListScreen extends Screen {
 	}
 
 	@Override
-	public void extractRenderState(GuiGraphicsExtractor gui, int mouseX, int mouseY, float partialTicks) {
-		super.extractRenderState(gui, mouseX, mouseY, partialTicks);
-		int center = 130 + (width - 140) / 2;
-		gui.centeredText(font, title, center, 15, GuiDraw.TEXT_PRIMARY);
-		if (vaultMissing) {
-			gui.centeredText(font, Component.translatable("notes_md.vaultMissing"), center, 27, GuiDraw.TEXT_ERROR);
+	public void removed() {
+		super.removed();
+		if (markdownView != null) {
+			readerScroll = markdownView.scrollAmount();
 		}
+		if (list != null) {
+			listScroll = list.scrollAmount();
+		}
+		MdImages.INSTANCE.clearOnImageLoadedCallback();
+		if (!NotesConfig.imagesInPinnedNote || NotesMd.pinnedNote == null) {
+			MdImages.INSTANCE.releaseAll();
+		}
+	}
+
+	// Drawing
+
+	@Override
+	public void extractBackground(GuiGraphicsExtractor gui, int mouseX, int mouseY, float partialTicks) {
+		// No blur and no dimming over a world: the game stays visible between the panes
+		if (minecraft.level == null) {
+			super.extractBackground(gui, mouseX, mouseY, partialTicks);
+		} else {
+			minecraft.gui.hud.extractDeferredSubtitles();
+		}
+	}
+
+	@Override
+	public void extractRenderState(GuiGraphicsExtractor gui, int mouseX, int mouseY, float partialTicks) {
+		extractNamePill(gui);
+		int paneHeight = height - PANE_Y - MARGIN;
+		GuiDraw.fillPanel(gui, MARGIN, PANE_Y, sidebarWidth, paneHeight);
+		GuiDraw.drawHorizontalDivider(gui, MARGIN + 1, LIST_Y - 1, sidebarWidth - 2, GuiDraw.BORDER_SUBTLE);
+		GuiDraw.fillPanel(gui, readerX, PANE_Y, readerWidth, paneHeight, GuiDraw.PANEL_BG_READER, GuiDraw.BORDER_SUBTLE);
+		if (activeNote != null) {
+			extractHeader(gui);
+		}
+		// Drawn before the widgets so that the Reload button ends up on top of the banner
+		super.extractRenderState(gui, mouseX, mouseY, partialTicks);
+
+		if (list.children().isEmpty()) {
+			extractWrapped(gui, Component.translatable("notes_md.emptyList"), MARGIN, LIST_Y + 8, sidebarWidth);
+		}
+		if (activeNote == null) {
+			extractWrapped(gui, Component.translatable("notes_md.noNoteSelected"), readerX, PANE_Y + 40, readerWidth);
+		}
+		if (vaultMissing) {
+			// The strip of open world below the panes
+			gui.centeredText(font, Component.translatable("notes_md.vaultMissing"), width / 2, height - 10, GuiDraw.TEXT_ERROR);
+		}
+	}
+
+	/** "Notes" and where they are kept, floating at the top left. */
+	private void extractNamePill(GuiGraphicsExtractor gui) {
+		Component name = Component.translatableWithFallback("notes_md.notes", "Notes");
+		Path vault = NoteScope.vaultRoot();
+		String place = vault != null && vault.getFileName() != null
+				? vault.getFileName().toString()
+				: Component.translatable("notes_md.scope.local").getString();
+		int nameWidth = font.width(name);
+		int room = newButton.getX() - 6 - MARGIN;
+		int pillWidth = Math.min(room, nameWidth + font.width(place) + 26);
+		GuiDraw.fillPanel(gui, MARGIN, TOP_Y, pillWidth, TOP_HEIGHT);
+		gui.text(font, name, MARGIN + 8, TOP_Y + 6, GuiDraw.TEXT_PRIMARY, true);
+		GuiDraw.drawEllipsizedText(gui, font, place, MARGIN + 18 + nameWidth, TOP_Y + 6,
+				pillWidth - nameWidth - 26, GuiDraw.TEXT_MUTED, true);
+	}
+
+	private void extractHeader(GuiGraphicsExtractor gui) {
+		GuiDraw.drawBoldText(gui, font, activeNote.getTitle(), readerX + 10, PANE_Y + 7, titleWidth, GuiDraw.TEXT_PRIMARY);
+		GuiDraw.drawEllipsizedText(gui, font, location(activeNote), readerX + 10, PANE_Y + 19, titleWidth, GuiDraw.TEXT_MUTED, true);
+		GuiDraw.drawHorizontalDivider(gui, readerX + 1, headerBottom, readerWidth - 2, GuiDraw.DIVIDER);
+		if (changedOnDisk) {
+			GuiDraw.fillPanel(gui, readerX + 3, headerBottom + 1, readerWidth - 6, BANNER_HEIGHT,
+					GuiDraw.BANNER_WARN_BG, GuiDraw.BANNER_WARN_BORDER);
+			GuiDraw.drawEllipsizedText(gui, font, Component.translatable("notes_md.changedOnDisk").getString(), readerX + 9,
+					headerBottom + 8, reloadButton.getX() - readerX - 13, GuiDraw.BANNER_WARN_TEXT, true);
+		}
+	}
+
+	private static String location(Note note) {
+		String folder = note.getRelativeFolder() == null ? "" : note.getRelativeFolder();
+		if (note.getScope() != NoteScope.GLOBAL) {
+			folder = Component.translatable("notes_md.scope.world").getString() + "/" + folder;
+		}
+		return folder + note.getSaveFile().getName();
+	}
+
+	private void extractWrapped(GuiGraphicsExtractor gui, Component text, int x, int y, int areaWidth) {
+		for (FormattedCharSequence line : font.split(text, areaWidth - 16)) {
+			gui.centeredText(font, line, x + areaWidth / 2, y, GuiDraw.TEXT_SECONDARY);
+			y += font.lineHeight + 2;
+		}
+	}
+
+	/** A text tab of the scope filter, underlined while chosen. */
+	private static final class ScopeTab extends FlatButton {
+
+		private boolean selected;
+
+		ScopeTab(int x, int y, int width, Component label, Runnable action) {
+			super(x, y, width, 17, label, button -> action.run());
+		}
+
+		@Override
+		public void extractContents(GuiGraphicsExtractor gui, int mouseX, int mouseY, float partialTicks) {
+			int color = selected || isHoveredOrFocused() ? GuiDraw.TEXT_PRIMARY : GuiDraw.TEXT_SECONDARY;
+			gui.centeredText(Minecraft.getInstance().font, getMessage(), getX() + getWidth() / 2, getY() + 4, color);
+			if (selected) {
+				gui.fill(getX(), getBottom() - 2, getRight(), getBottom(), GuiDraw.BORDER_SELECTED);
+			}
+		}
+
 	}
 
 }

@@ -6,7 +6,8 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.network.chat.Component;
 
 /**
- * Single-line flat title input box supporting long note titles without vanilla box chrome.
+ * Single-line smoked glass input box, used for note titles and the note search, without vanilla
+ * box chrome.
  */
 public class NoteTitleBox extends EditBox {
 
@@ -25,12 +26,13 @@ public class NoteTitleBox extends EditBox {
 	@Override
 	public void extractWidgetRenderState(GuiGraphicsExtractor gui, int mouseX, int mouseY, float partialTicks) {
 		if (isVisible()) {
-			int bg = isActive() ? GuiDraw.PANEL_BG : GuiDraw.PANEL_BG_DISABLED;
+			int bg = isActive() ? GuiDraw.PANEL_BG_READER : GuiDraw.PANEL_BG_DISABLED;
 			int border = isFocused() ? GuiDraw.BORDER_FOCUS : GuiDraw.BORDER_SUBTLE;
 			GuiDraw.fillPanel(gui, getX(), getY(), getWidth(), getHeight(), bg, border);
 		}
 
-		// Suppress EditBox's default sprite frame while preserving inner text layout.
+		// Suppress EditBox's default sprite frame. Writing the field instead of calling setBordered
+		// keeps the text where a bordered box puts it: padded and vertically centred.
 		bordered = false;
 		super.extractWidgetRenderState(gui, mouseX, mouseY, partialTicks);
 		bordered = true;

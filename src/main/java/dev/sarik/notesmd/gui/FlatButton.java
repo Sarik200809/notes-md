@@ -6,18 +6,52 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.network.chat.Component;
 
 /**
- * Flat dark button with distinct active, hover, focus, highlighted, and disabled states.
+ * Flat smoked glass button with sharp corners and distinct hover, focus, highlighted and disabled
+ * states.
  */
 public class FlatButton extends Button {
 
+	public enum Style {
+		/** Smoked fill with a hairline border. */
+		DEFAULT,
+		/** Text only until hovered. */
+		GHOST,
+		/** Turns coral on hover, for actions that lose something. */
+		DANGER,
+		/** A toggle that is switched on: brighter border and a white underline. */
+		ACTIVE
+	}
+
+	private Style style = Style.DEFAULT;
 	private boolean highlighted;
+	private boolean frameless;
+	private boolean takesFocus = true;
 
 	public FlatButton(int x, int y, int width, int height, Component label, OnPress onPress) {
 		super(x, y, width, height, label, onPress, DEFAULT_NARRATION);
 	}
 
+	public void setStyle(Style style) {
+		this.style = style != null ? style : Style.DEFAULT;
+	}
+
+	/** Drops the fill and border until hovered, for a DANGER button among GHOST ones. */
+	public void setFrameless(boolean frameless) {
+		this.frameless = frameless;
+	}
+
+	/** Off for toolbar buttons, so that clicking one leaves the cursor in the text. */
+	public void setTakesFocus(boolean takesFocus) {
+		this.takesFocus = takesFocus;
+	}
+
 	public void setHighlighted(boolean highlighted) {
 		this.highlighted = highlighted;
+	}
+
+	@Override
+	public boolean shouldTakeFocusAfterInteraction() {
+		return takesFocus;
 	}
 
 	@Override
@@ -26,29 +60,31 @@ public class FlatButton extends Button {
 			return;
 		}
 		Minecraft mc = Minecraft.getInstance();
-		int bgColor;
-		int borderColor;
-		int textColor;
+		boolean ghost = style == Style.GHOST || frameless;
+		int bgColor = ghost ? 0 : GuiDraw.PANEL_BG_READER;
+		int borderColor = ghost ? 0 : GuiDraw.BORDER_SUBTLE;
+		int textColor = ghost ? GuiDraw.TEXT_SECONDARY : GuiDraw.TEXT_PRIMARY;
 
 		if (!active) {
-			bgColor = GuiDraw.PANEL_BG_DISABLED;
-			borderColor = GuiDraw.BORDER_DISABLED;
+			bgColor = ghost ? 0 : GuiDraw.PANEL_BG_DISABLED;
+			borderColor = ghost ? 0 : GuiDraw.BORDER_DISABLED;
 			textColor = GuiDraw.TEXT_DISABLED;
 		} else if (highlighted) {
 			bgColor = isHovered ? GuiDraw.PANEL_BG_HOVER : GuiDraw.PANEL_BG_SELECTED;
-			borderColor = GuiDraw.TEXT_ACCENT;
+			borderColor = GuiDraw.BORDER_SELECTED;
 			textColor = GuiDraw.TEXT_PRIMARY;
 		} else if (isHovered) {
 			bgColor = GuiDraw.PANEL_BG_HOVER;
-			borderColor = GuiDraw.BORDER_FOCUS;
-			textColor = GuiDraw.TEXT_PRIMARY;
-		} else {
-			bgColor = GuiDraw.PANEL_BG;
-			borderColor = GuiDraw.BORDER_SUBTLE;
-			textColor = GuiDraw.TEXT_PRIMARY;
+			borderColor = style == Style.DANGER ? GuiDraw.TEXT_ERROR : GuiDraw.BORDER_HOVER;
+			textColor = style == Style.DANGER ? GuiDraw.TEXT_ERROR : GuiDraw.TEXT_PRIMARY;
+		} else if (style == Style.ACTIVE) {
+			borderColor = GuiDraw.BORDER_HOVER;
 		}
 
 		GuiDraw.fillPanel(gui, getX(), getY(), getWidth(), getHeight(), bgColor, borderColor);
+		if (style == Style.ACTIVE) {
+			gui.fill(getX(), getY() + getHeight() - 2, getX() + getWidth(), getY() + getHeight(), GuiDraw.BORDER_SELECTED);
+		}
 		gui.centeredText(mc.font, getMessage(), getX() + getWidth() / 2, getY() + (getHeight() - 8) / 2, textColor);
 
 		if (isFocused() && mc.getLastInputType().isKeyboard()) {

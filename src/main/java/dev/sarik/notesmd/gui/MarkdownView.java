@@ -60,6 +60,7 @@ public class MarkdownView extends AbstractScrollArea {
 	private long cachedConfigRev = -1;
 	private long cachedContentVer = -1;
 	private boolean previewMode = false;
+	private boolean drawBackground = true;
 	private boolean dirty = true;
 	private int draggingDiagramId = -1;
 	private DiagramScrollbar draggingDiagramBar;
@@ -78,6 +79,11 @@ public class MarkdownView extends AbstractScrollArea {
 
 	public void setWikiLinkHandler(WikiLinkHandler handler) {
 		this.wikiLinkHandler = handler;
+	}
+
+	/** Off when the screen draws one pane around this view and its header. */
+	public void setDrawBackground(boolean drawBackground) {
+		this.drawBackground = drawBackground;
 	}
 
 	public void setNote(Note note, boolean resetScroll) {
@@ -200,8 +206,9 @@ public class MarkdownView extends AbstractScrollArea {
 		int w = getWidth();
 		int h = getHeight();
 
-		// Background panel matching Notes UI theme
-		gui.fill(x, y, x + w, y + h, GuiDraw.PANEL_BG);
+		if (drawBackground) {
+			GuiDraw.fillPanel(gui, x, y, w, h, GuiDraw.PANEL_BG_READER, GuiDraw.BORDER_SUBTLE);
+		}
 
 		int contentX = x + PADDING;
 		int contentY = y + PADDING;
@@ -226,12 +233,13 @@ public class MarkdownView extends AbstractScrollArea {
 
 	private void extractCustomScrollbar(GuiGraphicsExtractor gui) {
 		if (scrollable()) {
-			GuiDraw.drawScrollbar(gui, scrollBarX(), getY(), 6, getHeight(), scrollBarY(), scrollerHeight());
+			GuiDraw.drawScrollbar(gui, scrollBarX(), getY() + 1, 5, getHeight() - 2, scrollBarY(), scrollerHeight());
 		}
 	}
 
 	@Override
 	protected int scrollBarX() {
+		// One pixel in from the pane's border
 		return getX() + getWidth() - 6;
 	}
 

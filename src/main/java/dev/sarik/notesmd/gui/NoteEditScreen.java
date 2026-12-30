@@ -1,8 +1,11 @@
 package dev.sarik.notesmd.gui;
 
+import java.nio.file.Path;
+
 import dev.sarik.notesmd.NotesMd;
 import dev.sarik.notesmd.markdown.MdImages;
 import dev.sarik.notesmd.note.Note;
+import dev.sarik.notesmd.note.NoteIndex;
 import dev.sarik.notesmd.note.NoteScope;
 import dev.sarik.notesmd.util.NotesToast;
 import dev.sarik.notesmd.util.WorldTextUtils;
@@ -10,18 +13,21 @@ import dev.sarik.notesmd.util.WorldTextUtils;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.input.MouseButtonEvent;
-import net.minecraft.client.resources.language.I18n;
+import net.minecraft.client.input.KeyEvent;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.MutableComponent;
 
 /**
- * Edits a note. Everything typed stays in this screen until Save, because the Note object is
- * shared with the pinned note and the viewer.
+ * Edits a note in the Live Preview editor. Everything typed stays in this screen until Save,
+ * because the Note object is shared with the pinned note and the viewer.
  */
 public class NoteEditScreen extends Screen {
 
-	private static final int BODY_Y = 85;
-	private static final int BANNER_Y = 78;
+	private static final int MARGIN = 12;
+	private static final int TOP_Y = 10;
+	private static final int TOP_HEIGHT = 20;
+	private static final int TOOL_HEIGHT = 18;
+	private static final int BODY_Y = 58;
 	private static final int BANNER_HEIGHT = 24;
 
 	private final Screen parent;
@@ -41,21 +47,24 @@ public class NoteEditScreen extends Screen {
 
 	private boolean conflict;
 	private boolean keptMine;
-	private boolean previewMode;
-	private boolean focusBody;
+	private boolean sourceMode;
 
 	private NoteTitleBox titleBox;
-	private NoteBodyBox bodyBox;
-	private MarkdownView previewView;
+	// Kept across rebuilds, so that the cursor and undo history survive a dialog or a followed link
+	private MarkdownEditor editor;
 	private FlatButton scopeButton;
-	private FlatButton previewButton;
-	private FlatButton biomeButton;
-	private FlatButton chunkButton;
-	private FlatButton coordsButton;
+	private FlatButton sourceButton;
+	private FlatButton saveButton;
+	private FlatButton cancelButton;
+	private FlatButton[] formatButtons;
+	private FlatButton[] insertButtons;
 	private FlatButton reloadButton;
 	private FlatButton keepMineButton;
 
 	private String saveAsText = "";
+	private int pathY;
+	private int pathX;
+	private int bannerY;
 
 	/**
 	 * @param note the note to edit, an unsaved note prepared by the caller (such as the target of
@@ -105,29 +114,56 @@ public class NoteEditScreen extends Screen {
 		keptMine = false;
 		if (!conflict) {
 			conflict = true;
-			layoutBody();
+			layoutWidgets();
 		}
 	}
 
+	// Layout
+
 	@Override
 	protected void init() {
-		addButton(40, "notes_md.save", this::save);
-		scopeButton = addButton(65, "notes_md.global", this::toggleScope);
-		previewButton = addButton(90, "notes_md.preview", this::togglePreview);
-		biomeButton = addButton(125, "notes_md.biome", () -> insert(WorldTextUtils.formatBiome(minecraft)));
-		chunkButton = addButton(150, "notes_md.chunk", () -> insert(WorldTextUtils.formatChunk(minecraft)));
-		coordsButton = addButton(175, "notes_md.coordinates", () -> insert(WorldTextUtils.formatCoordinates(minecraft)));
-		addButton(height - 30, "notes_md.cancel", this::onClose);
+		// The title and the text come first: they are the first two children of this screen
+		titleBox = addRenderableWidget(new NoteTitleBox(font, MARGIN, TOP_Y, width - MARGIN * 2, TOP_HEIGHT, title));
 
-		titleBox = addRenderableWidget(new NoteTitleBox(font, 130, 40, width - 140, 20, title));
+		boolean newEditor = editor == null || editor.getWidth() != width - MARGIN * 2;
+		if (newEditor) {
+			editor = new MarkdownEditor(minecraft, font, MARGIN, BODY_Y, width - MARGIN * 2, Math.max(40, height - BODY_Y - 10));
+			editor.setValue(draftBody);
+			editor.setSourceMode(sourceMode);
+			editor.setValueListener(text -> draftBody = text);
+			editor.setWikiLinkClickHandler(this::handleWikiLink);
+		}
+		addRenderableWidget(editor);
+
+		scopeButton = addButton(Component.translatable("notes_md.global"), this::toggleScope);
+		sourceButton = addButton(Component.translatable("notes_md.source"), this::toggleSource);
+		saveButton = addButton(Component.translatable("notes_md.save"), this::save);
+		cancelButton = addButton(Component.translatable("notes_md.cancel"), this::onClose);
+
+		formatButtons = new FlatButton[] {
+				addTool("notes_md.formatBold", () -> editor.toggleBold()),
+				addTool("notes_md.formatItalic", () -> editor.toggleItalic()),
+				addTool("notes_md.formatCode", () -> editor.toggleInlineCode()),
+				addTool("notes_md.formatTask", () -> editor.toggleTask()),
+				addTool("notes_md.formatLink", () -> editor.insertWikiLink())
+		};
+		insertButtons = new FlatButton[] {
+				addTool("notes_md.insertCoords", () -> insert(WorldTextUtils.formatCoordinates(minecraft))),
+				addTool("notes_md.insertChunk", () -> insert(WorldTextUtils.formatChunk(minecraft))),
+				addTool("notes_md.insertBiome", () -> insert(WorldTextUtils.formatBiome(minecraft)))
+		};
+
+		reloadButton = addButton(Component.translatable("notes_md.reload"), this::reload);
+		keepMineButton = addButton(Component.translatable("notes_md.keepMine"), this::keepMine);
+
+		updateScopeButton();
+		updateSourceButton();
+		layoutWidgets();
+
 		titleBox.setValue(draftTitle);
-		bodyBox = addRenderableWidget(new NoteBodyBox(font, 130, BODY_Y, width - 140, Math.max(40, height - BODY_Y - 10)));
-		bodyBox.setValue(draftBody);
-		bodyBox.setScrollAmount(0);
-
 		// The boxes may adjust what they are given, so compare against what they show
 		draftTitle = titleBox.getValue();
-		draftBody = bodyBox.getValue();
+		draftBody = editor.getValue();
 		if (!baseCaptured) {
 			baseCaptured = true;
 			baseTitle = draftTitle;
@@ -138,26 +174,94 @@ public class NoteEditScreen extends Screen {
 			draftTitle = text;
 			updateSaveAs();
 		});
-		bodyBox.setValueListener(text -> draftBody = text);
-
-		previewView = addRenderableWidget(new MarkdownView(minecraft, this, 130, BODY_Y, width - 140, Math.max(40, height - BODY_Y - 10)));
-
-		reloadButton = addRenderableWidget(new FlatButton(width - 156, BANNER_Y + 2, 70, 20,
-				Component.translatable("notes_md.reload"), button -> reload()));
-		keepMineButton = addRenderableWidget(new FlatButton(width - 82, BANNER_Y + 2, 70, 20,
-				Component.translatable("notes_md.keepMine"), button -> keepMine()));
-
-		setFocused(newNote ? titleBox : bodyBox);
-		updateScopeButton();
 		updateSaveAs();
-		layoutBody();
-		updatePreview();
 		updateInsertButtons();
 	}
 
-	private FlatButton addButton(int y, String key, Runnable action) {
-		return addRenderableWidget(new FlatButton(10, y, 110, 20, Component.translatable(key), button -> action.run()));
+	@Override
+	protected void setInitialFocus() {
+		setFocused(newNote ? titleBox : editor);
 	}
+
+	private FlatButton addButton(Component label, Runnable action) {
+		return addRenderableWidget(new FlatButton(0, 0, font.width(label) + 14, TOP_HEIGHT, label, button -> action.run()));
+	}
+
+	/** A toolbar button, which leaves the cursor in the text. */
+	private FlatButton addTool(String key, Runnable action) {
+		Component label = Component.translatable(key);
+		FlatButton button = addRenderableWidget(new FlatButton(0, 0, Math.max(TOOL_HEIGHT, font.width(label) + 10), TOOL_HEIGHT,
+				label, pressed -> {
+					action.run();
+					if (getFocused() != editor) {
+						setFocused(editor);
+					}
+				}));
+		button.setTakesFocus(false);
+		return button;
+	}
+
+	private void layoutWidgets() {
+		if (keepMineButton == null) {
+			return;
+		}
+
+		FlatButton[] top = { scopeButton, sourceButton, saveButton, cancelButton };
+		int total = -4;
+		for (FlatButton button : top) {
+			total += button.getWidth() + 4;
+		}
+		// The buttons move below the title when they would squeeze it
+		int buttonY = TOP_Y;
+		int titleWidth = width - MARGIN * 2 - total - 6;
+		if (titleWidth < 100) {
+			titleWidth = width - MARGIN * 2;
+			buttonY += TOP_HEIGHT + 4;
+		}
+		titleBox.setRectangle(titleWidth, TOP_HEIGHT, MARGIN, TOP_Y);
+		int x = width - MARGIN - total;
+		for (FlatButton button : top) {
+			button.setPosition(x, buttonY);
+			x += button.getWidth() + 4;
+		}
+
+		int toolY = buttonY + TOP_HEIGHT + 5;
+		x = MARGIN;
+		for (FlatButton[] group : new FlatButton[][] { formatButtons, insertButtons }) {
+			for (FlatButton button : group) {
+				if (x + button.getWidth() > width - MARGIN) {
+					x = MARGIN;
+					toolY += TOOL_HEIGHT + 2;
+				}
+				button.setPosition(x, toolY);
+				x += button.getWidth() + 2;
+			}
+			x += 6;
+		}
+		// Where the note is saved, beside the toolbar if there is room for it
+		if (width - MARGIN - x < 100) {
+			x = MARGIN;
+			toolY += TOOL_HEIGHT + 2;
+		}
+		pathX = x;
+		pathY = toolY;
+
+		bannerY = toolY + TOOL_HEIGHT + 5;
+		reloadButton.visible = conflict;
+		reloadButton.active = conflict;
+		keepMineButton.visible = conflict;
+		keepMineButton.active = conflict;
+		int keepX = width - MARGIN - 2 - keepMineButton.getWidth();
+		keepMineButton.setPosition(keepX, bannerY + 2);
+		reloadButton.setPosition(keepX - 4 - reloadButton.getWidth(), bannerY + 2);
+
+		int bodyY = conflict ? bannerY + BANNER_HEIGHT + 4 : bannerY;
+		editor.setY(bodyY);
+		editor.setHeight(Math.max(40, height - bodyY - 10));
+		editor.refreshScrollAmount();
+	}
+
+	// Actions
 
 	@Override
 	public void tick() {
@@ -165,29 +269,16 @@ public class NoteEditScreen extends Screen {
 	}
 
 	private void updateInsertButtons() {
-		boolean canInsert = !previewMode && minecraft.player != null && minecraft.level != null;
-		biomeButton.active = canInsert;
-		chunkButton.active = canInsert;
-		coordsButton.active = canInsert;
+		boolean canInsert = minecraft.player != null && minecraft.level != null;
+		for (FlatButton button : insertButtons) {
+			button.active = canInsert;
+		}
 	}
 
 	private void insert(String text) {
-		if (minecraft.player == null || minecraft.level == null) {
-			return;
+		if (minecraft.player != null && minecraft.level != null) {
+			editor.insertText(text);
 		}
-		bodyBox.insertText(text);
-		focusBody = true;
-	}
-
-	@Override
-	public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
-		boolean handled = super.mouseClicked(event, doubleClick);
-		// The clicked Insert button takes focus after its action, so give it back afterwards
-		if (focusBody) {
-			focusBody = false;
-			setFocused(bodyBox);
-		}
-		return handled;
 	}
 
 	private void toggleScope() {
@@ -198,6 +289,7 @@ public class NoteEditScreen extends Screen {
 		}
 		updateScopeButton();
 		updateSaveAs();
+		layoutWidgets();
 	}
 
 	private void updateScopeButton() {
@@ -205,45 +297,56 @@ public class NoteEditScreen extends Screen {
 		boolean vaultActive = NoteScope.isVaultActive();
 		String labelKey = vaultActive ? "notes_md.saveToObsidian" : "notes_md.global";
 		String tooltipKey = vaultActive ? "notes_md.saveToObsidian.tooltip" : "notes_md.global.tooltip";
-		scopeButton.setMessage(Component.translatable(labelKey).append(": ")
-				.append(Component.translatable(global ? "notes_md.on" : "notes_md.off")));
+		MutableComponent state = Component.translatable(global ? "notes_md.on" : "notes_md.off")
+				.withColor((global ? GuiDraw.TEXT_DONE : GuiDraw.TEXT_MUTED) & 0xFFFFFF);
+		Component label = Component.translatable(labelKey).append(": ").append(state);
+		scopeButton.setMessage(label);
+		scopeButton.setWidth(font.width(label) + 14);
 		scopeButton.setTooltip(Tooltip.create(Component.translatable(tooltipKey)));
 		scopeButton.active = !global || NoteScope.hasValidWorldScope();
 	}
 
-	private void togglePreview() {
-		previewMode = !previewMode;
-		updatePreview();
-		updateInsertButtons();
+	private void toggleSource() {
+		sourceMode = !sourceMode;
+		editor.setSourceMode(sourceMode);
+		updateSourceButton();
+		setFocused(editor);
 	}
 
-	private void updatePreview() {
-		previewButton.setMessage(Component.translatable(previewMode ? "notes_md.raw" : "notes_md.preview"));
-		bodyBox.visible = !previewMode;
-		bodyBox.active = !previewMode;
-		previewView.visible = previewMode;
-		previewView.active = previewMode;
-		if (previewMode) {
-			setFocused(null);
-			previewView.setPreviewText(note, draftBody);
-		}
+	private void updateSourceButton() {
+		sourceButton.setStyle(sourceMode ? FlatButton.Style.ACTIVE : FlatButton.Style.DEFAULT);
 	}
 
-	private void layoutBody() {
-		if (reloadButton == null) {
+	/** Ctrl+click on a link: reads the linked note, or writes it if it does not exist yet. */
+	private void handleWikiLink(String link) {
+		if (link == null) {
 			return;
 		}
-		reloadButton.visible = conflict;
-		reloadButton.active = conflict;
-		keepMineButton.visible = conflict;
-		keepMineButton.active = conflict;
-		int bodyY = conflict ? BANNER_Y + BANNER_HEIGHT + 4 : BODY_Y;
-		int bodyHeight = Math.max(40, height - bodyY - 10);
-		bodyBox.setY(bodyY);
-		bodyBox.setHeight(bodyHeight);
-		previewView.setY(bodyY);
-		previewView.setHeight(bodyHeight);
-		previewView.invalidateLayout();
+		// The text between the brackets may carry an alias or a heading
+		String target = link;
+		int alias = target.indexOf('|');
+		if (alias >= 0) {
+			target = target.substring(0, alias);
+		}
+		int anchor = target.indexOf('#');
+		if (anchor >= 0) {
+			target = target.substring(0, anchor);
+		}
+		// Inside a table the bar of an alias is written as \|
+		if (target.endsWith("\\")) {
+			target = target.substring(0, target.length() - 1);
+		}
+		target = target.trim();
+		if (target.isEmpty()) {
+			return;
+		}
+
+		Path currentDir = note.getCanonicalPath() != null ? note.getCanonicalPath().getParent() : null;
+		Path resolved = NoteIndex.INSTANCE.resolveNote(target, currentDir);
+		// Either way this editor stays underneath with its unsaved text
+		minecraft.gui.setScreen(resolved == null
+				? forUnsavedNote(this, Note.forMissingLink(target, note))
+				: new NoteViewScreen(this, Note.fromPath(resolved)));
 	}
 
 	private void reload() {
@@ -252,13 +355,15 @@ public class NoteEditScreen extends Screen {
 		conflict = false;
 		keptMine = false;
 		loadDrafts();
+		editor = null;
 		rebuildWidgets();
 	}
 
 	private void keepMine() {
 		conflict = false;
 		keptMine = true;
-		layoutBody();
+		layoutWidgets();
+		setFocused(editor);
 	}
 
 	/** Shows the file name that Save would use, without touching the note or the disk. */
@@ -281,14 +386,14 @@ public class NoteEditScreen extends Screen {
 			folder = probe.getRelativeFolder();
 		}
 		String path = (folder == null ? "" : folder) + fileName;
-		saveAsText = GuiDraw.ellipsize(font, I18n.get("notes_md.saveAs", path), width - 140);
+		saveAsText = Component.translatableWithFallback("notes_md.savesTo", "Saves to %s", path).getString();
 	}
 
 	private void save() {
 		// Also catches changes made while live updates are off
 		if (!newNote && !keptMine && note.isChangedOnDisk()) {
 			conflict = true;
-			layoutBody();
+			layoutWidgets();
 			return;
 		}
 		boolean pinned = note.isPinned();
@@ -299,7 +404,10 @@ public class NoteEditScreen extends Screen {
 		if (pinned) {
 			NotesMd.pinnedNote = note;
 		}
-		if (parent instanceof NoteViewScreen viewer) {
+		if (parent instanceof NoteListScreen workspace) {
+			workspace.selectAndShow(note);
+			minecraft.gui.setScreen(workspace);
+		} else if (parent instanceof NoteViewScreen viewer) {
 			viewer.showSavedNote(note);
 			minecraft.gui.setScreen(viewer);
 		} else {
@@ -309,6 +417,15 @@ public class NoteEditScreen extends Screen {
 
 	private boolean hasUnsavedEdits() {
 		return !draftTitle.equals(baseTitle) || !draftBody.equals(baseBody) || draftScope != baseScope;
+	}
+
+	@Override
+	public boolean keyPressed(KeyEvent event) {
+		if (event.hasControlDownWithQuirk() && !event.hasShiftDown() && !event.hasAltDown() && event.shortcutKey() == 's') {
+			save();
+			return true;
+		}
+		return super.keyPressed(event);
 	}
 
 	@Override
@@ -327,19 +444,34 @@ public class NoteEditScreen extends Screen {
 		MdImages.INSTANCE.clearOnImageLoadedCallback();
 	}
 
+	// Drawing
+
+	@Override
+	public void extractBackground(GuiGraphicsExtractor gui, int mouseX, int mouseY, float partialTicks) {
+		// No blur and no dimming over a world: the game stays visible between the panes
+		if (minecraft.level == null) {
+			super.extractBackground(gui, mouseX, mouseY, partialTicks);
+		} else {
+			minecraft.gui.hud.extractDeferredSubtitles();
+		}
+	}
+
 	@Override
 	public void extractRenderState(GuiGraphicsExtractor gui, int mouseX, int mouseY, float partialTicks) {
+		String path = GuiDraw.ellipsize(font, saveAsText, width - MARGIN - pathX - 14);
+		if (!path.isEmpty()) {
+			int pathWidth = font.width(path) + 14;
+			int x = width - MARGIN - pathWidth;
+			GuiDraw.fillPanel(gui, x, pathY, pathWidth, TOOL_HEIGHT, GuiDraw.PANEL_BG, 0);
+			gui.text(font, path, x + 7, pathY + 5, GuiDraw.TEXT_MUTED, true);
+		}
 		// Drawn first so the Reload and Keep mine buttons end up on top of it
 		if (conflict) {
-			GuiDraw.fillPanel(gui, 130, BANNER_Y, width - 140, BANNER_HEIGHT, GuiDraw.BANNER_WARN_BG, GuiDraw.BANNER_WARN_BORDER);
-			gui.text(font, Component.translatable("notes_md.changedOnDisk"), 136, BANNER_Y + 8, GuiDraw.BANNER_WARN_TEXT, true);
+			GuiDraw.fillPanel(gui, MARGIN, bannerY, width - MARGIN * 2, BANNER_HEIGHT, GuiDraw.BANNER_WARN_BG, GuiDraw.BANNER_WARN_BORDER);
+			GuiDraw.drawEllipsizedText(gui, font, Component.translatable("notes_md.changedOnDisk").getString(), MARGIN + 6,
+					bannerY + 8, reloadButton.getX() - MARGIN - 10, GuiDraw.BANNER_WARN_TEXT, true);
 		}
 		super.extractRenderState(gui, mouseX, mouseY, partialTicks);
-		int center = 130 + (width - 140) / 2;
-		gui.centeredText(font, title, center, 15, GuiDraw.TEXT_PRIMARY);
-		if (!conflict) {
-			gui.centeredText(font, saveAsText, center, 68, GuiDraw.TEXT_SECONDARY);
-		}
 	}
 
 }

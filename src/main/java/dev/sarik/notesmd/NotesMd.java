@@ -281,6 +281,9 @@ public final class NotesMd implements ClientModInitializer {
 				paths.add(view.getNote().getCanonicalPath());
 			} else if (screen instanceof NoteEditScreen edit && edit.getNote() != null && edit.getNote().getDiskPath() != null) {
 				paths.add(edit.getNote().getDiskPath());
+			} else if (screen instanceof NoteListScreen list && list.getSelectedNote() != null
+					&& list.getSelectedNote().getDiskPath() != null) {
+				paths.add(list.getSelectedNote().getDiskPath());
 			}
 		}
 		return paths;
@@ -443,10 +446,14 @@ public final class NotesMd implements ClientModInitializer {
 				view.refreshFromDisk();
 			} else if (screen instanceof NoteEditScreen edit && edit.getNote() != null) {
 				edit.getNote().invalidateRenderCaches();
+			} else if (screen instanceof NoteListScreen list && list.getSelectedNote() != null) {
+				// The Workspace's inline reader shows the selected note
+				list.getSelectedNote().invalidateRenderCaches();
 			}
 		}
 
-		if (needListRefresh && client.gui.screen() instanceof NoteListScreen listScreen) {
+		// The Workspace's list and inline reader refresh together; images can change what the reader shows
+		if ((needListRefresh || anyImageChanged) && client.gui.screen() instanceof NoteListScreen listScreen) {
 			listScreen.refreshFromWatcher();
 		}
 	}

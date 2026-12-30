@@ -41,9 +41,23 @@ public class NotesConfigScreen extends Screen {
 		}
 	}
 
-	private static final int GREEN = 0xffa5d6a7;
-	private static final int YELLOW = 0xffffe082;
-	private static final int RED = 0xffff7070;
+	private static final int GREEN = 0xFF7EE787;
+	private static final int YELLOW = 0xFFF2CC60;
+	private static final int RED = 0xFFFF7B72;
+
+	private static final int TOP_BAR_Y = 10;
+	private static final int TOP_BAR_H = 20;
+	private static final int RAIL_X = 12;
+	private static final int RAIL_Y = 38;
+	private static final int RAIL_W = 124;
+	private static final int PANE_X = 144;
+	private static final int PANE_Y = 38;
+	private static final int RAIL_BG = 0x7A000000;
+	private static final int PANE_BG = 0x85000000;
+	private static final int BORDER_SUBTLE = 0x2EFFFFFF;
+	private static final int BORDER_HOVER = 0x66FFFFFF;
+	private static final int ACTIVE_BG = 0x22FFFFFF;
+	private static final int HOVER_BG = 0x12FFFFFF;
 
 	private static final List<String> FRONTMATTER_VALUES = List.of("hidden", "collapsed", "expanded");
 	private static final List<String> PINNED_POSITIONS = List.of("top_left", "top_right", "center_left", "center_right", "bottom_left", "bottom_right");
@@ -61,10 +75,12 @@ public class NotesConfigScreen extends Screen {
 	private final List<Obsidian.Vault> vaults = Obsidian.findVaults();
 
 	private Tab tab = Tab.GENERAL;
-	private FlatButton[] tabButtons;
+	private GlassTabButton[] tabButtons;
 	private SettingsList list;
 	private EditBox vaultField;
 	private Component error;
+	private int titlePillRight;
+	private int topButtonsLeft;
 
 	private FolderCheck vaultCheck;
 	private Component newNotesText;
@@ -81,13 +97,30 @@ public class NotesConfigScreen extends Screen {
 	@Override
 	public void init() {
 		checkFolders();
-		tabButtons = new FlatButton[Tab.values().length];
+		titlePillRight = RAIL_X + font.width(title) + 16;
+
+		tabButtons = new GlassTabButton[Tab.values().length];
 		for (Tab each : Tab.values()) {
-			tabButtons[each.ordinal()] = addRenderableWidget(new FlatButton(10, 40 + each.ordinal() * 24, 110, 20, each.title, button -> openTab(each)));
+			tabButtons[each.ordinal()] = addRenderableWidget(
+					new GlassTabButton(RAIL_X, RAIL_Y + 4 + each.ordinal() * 22, RAIL_W, 22, each.title, button -> openTab(each)));
 		}
-		addRenderableWidget(new FlatButton(10, height - 78, 110, 20, Component.translatable("notes_md.config.resetPage"), button -> resetPage()));
-		addRenderableWidget(new FlatButton(10, height - 54, 110, 20, Component.translatable("notes_md.save"), button -> save()));
-		addRenderableWidget(new FlatButton(10, height - 30, 110, 20, Component.translatable("notes_md.cancel"), button -> onClose()));
+
+		Component resetLabel = Component.translatable("notes_md.config.resetPage");
+		Component cancelLabel = Component.translatable("notes_md.cancel");
+		Component saveLabel = Component.translatable("notes_md.save");
+		int saveW = Math.max(46, font.width(saveLabel) + 16);
+		int cancelW = Math.max(54, font.width(cancelLabel) + 16);
+		int resetW = Math.max(72, font.width(resetLabel) + 16);
+		int gap = 6;
+		int rightEdge = width - RAIL_X;
+		int saveX = rightEdge - saveW;
+		int cancelX = saveX - gap - cancelW;
+		int resetX = cancelX - gap - resetW;
+		topButtonsLeft = resetX;
+
+		addRenderableWidget(new GlassBarButton(resetX, TOP_BAR_Y, resetW, TOP_BAR_H, resetLabel, button -> resetPage()));
+		addRenderableWidget(new GlassBarButton(cancelX, TOP_BAR_Y, cancelW, TOP_BAR_H, cancelLabel, button -> onClose()));
+		addRenderableWidget(new GlassBarButton(saveX, TOP_BAR_Y, saveW, TOP_BAR_H, saveLabel, button -> save()));
 		buildList();
 	}
 
@@ -103,7 +136,7 @@ public class NotesConfigScreen extends Screen {
 		for (Tab each : Tab.values()) {
 			tabButtons[each.ordinal()].setHighlighted(each == tab);
 		}
-		list = new SettingsList(minecraft, 130, 40, width - 140, height - 50);
+		list = new SettingsList(minecraft, PANE_X, PANE_Y, width - 156, height - 50);
 		switch (tab) {
 			case GENERAL -> buildGeneral();
 			case OBSIDIAN -> buildObsidian();
@@ -488,11 +521,84 @@ public class NotesConfigScreen extends Screen {
 
 	@Override
 	public void extractRenderState(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTicks) {
+		// Floating top title pill
+		int titleW = titlePillRight - RAIL_X;
+		guiGraphics.fill(RAIL_X, TOP_BAR_Y, titlePillRight, TOP_BAR_Y + TOP_BAR_H, RAIL_BG);
+		guiGraphics.outline(RAIL_X, TOP_BAR_Y, titleW, TOP_BAR_H, BORDER_SUBTLE);
+		guiGraphics.text(font, title, RAIL_X + 8, TOP_BAR_Y + 6, 0xFFFFFFFF, true);
+
+		// Floating left category rail background
+		int railH = Tab.values().length * 22 + 8;
+		guiGraphics.fill(RAIL_X, RAIL_Y, RAIL_X + RAIL_W, RAIL_Y + railH, RAIL_BG);
+		guiGraphics.outline(RAIL_X, RAIL_Y, RAIL_W, railH, BORDER_SUBTLE);
+
 		super.extractRenderState(guiGraphics, mouseX, mouseY, partialTicks);
-		int center = 130 + (width - 140) / 2;
-		guiGraphics.centeredText(font, title, center, 15, 0xffffffff);
+
 		if (error != null) {
-			guiGraphics.centeredText(font, error, center, 28, RED);
+			int availW = topButtonsLeft - titlePillRight - 12;
+			if (availW >= font.width(error) + 12) {
+				int ex = titlePillRight + (topButtonsLeft - titlePillRight) / 2;
+				int ew = font.width(error) + 12;
+				guiGraphics.fill(ex - ew / 2, TOP_BAR_Y, ex + ew / 2, TOP_BAR_Y + TOP_BAR_H, PANE_BG);
+				guiGraphics.outline(ex - ew / 2, TOP_BAR_Y, ew, TOP_BAR_H, RED);
+				guiGraphics.centeredText(font, error, ex, TOP_BAR_Y + 6, RED);
+			} else {
+				int ex = PANE_X + (width - 156) / 2;
+				int ew = Math.min(width - 156, font.width(error) + 12);
+				guiGraphics.fill(ex - ew / 2, 10, ex + ew / 2, 30, PANE_BG);
+				guiGraphics.outline(ex - ew / 2, 10, ew, 20, RED);
+				guiGraphics.centeredText(font, error, ex, 16, RED);
+			}
+		}
+	}
+
+	private static final class GlassBarButton extends FlatButton {
+		GlassBarButton(int x, int y, int width, int height, Component label, OnPress onPress) {
+			super(x, y, width, height, label, onPress);
+		}
+
+		@Override
+		public void extractContents(GuiGraphicsExtractor gui, int mouseX, int mouseY, float partialTicks) {
+			if (!visible) {
+				return;
+			}
+			int bg = active ? RAIL_BG : 0x55000000;
+			int border = active && isHoveredOrFocused() ? BORDER_HOVER : BORDER_SUBTLE;
+			int textColor = active ? 0xFFFFFFFF : 0xFF7D8590;
+			gui.fill(getX(), getY(), getRight(), getBottom(), bg);
+			gui.outline(getX(), getY(), getWidth(), getHeight(), border);
+			gui.centeredText(net.minecraft.client.Minecraft.getInstance().font, getMessage(),
+					getX() + getWidth() / 2, getY() + (getHeight() - 8) / 2, textColor);
+		}
+	}
+
+	private static final class GlassTabButton extends FlatButton {
+		private boolean activeTab;
+
+		GlassTabButton(int x, int y, int width, int height, Component label, OnPress onPress) {
+			super(x, y, width, height, label, onPress);
+		}
+
+		@Override
+		public void setHighlighted(boolean highlighted) {
+			this.activeTab = highlighted;
+			super.setHighlighted(highlighted);
+		}
+
+		@Override
+		public void extractContents(GuiGraphicsExtractor gui, int mouseX, int mouseY, float partialTicks) {
+			if (!visible) {
+				return;
+			}
+			if (activeTab) {
+				gui.fill(getX() + 1, getY(), getRight() - 1, getBottom(), ACTIVE_BG);
+				gui.fill(getX(), getY(), getX() + 2, getBottom(), 0xFFFFFFFF);
+			} else if (isHoveredOrFocused()) {
+				gui.fill(getX() + 1, getY(), getRight() - 1, getBottom(), HOVER_BG);
+			}
+			int textColor = activeTab || isHoveredOrFocused() ? 0xFFFFFFFF : 0xFFC8CDD6;
+			gui.text(net.minecraft.client.Minecraft.getInstance().font, getMessage(),
+					getX() + 9, getY() + (getHeight() - 8) / 2, textColor, true);
 		}
 	}
 
