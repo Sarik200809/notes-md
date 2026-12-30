@@ -235,7 +235,11 @@ public abstract class NoteListRow extends ObjectSelectionList.Entry<NoteListRow>
 		@Override
 		public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
 			if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
-				screen.toggleFolder(folder.folderPath());
+				if (event.x() < getX() + getWidth()) {
+					screen.startFolderDrag(folder.folderPath(), event.x(), event.y());
+				} else {
+					screen.toggleFolder(folder.folderPath());
+				}
 			} else if (event.button() == InputConstants.MOUSE_BUTTON_RIGHT) {
 				screen.openFolderMenu(folder.folderPath(), event.x(), event.y());
 			}

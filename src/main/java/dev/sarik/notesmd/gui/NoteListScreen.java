@@ -95,12 +95,13 @@ public class NoteListScreen extends Screen {
 
 	// The open actions of a folder, or null
 	private GuiDraw.PopupMenu folderMenu;
-	// The note the mouse button went down on, dragged once the mouse has moved far enough
+	// The note or folder the mouse button went down on, dragged once the mouse has moved far enough
 	private Note dragNote;
+	private String dragFolder;
 	private double dragStartX;
 	private double dragStartY;
 	private boolean dragging;
-	// The folder the dragged note would land in, "" for the top, or null for nowhere
+	// The folder the dragged item would land in, "" for the top, or null for nowhere
 	private String dropTarget;
 
 	private NoteTitleBox searchBox;
@@ -194,7 +195,7 @@ public class NoteListScreen extends Screen {
 		searchBox.setValue(query);
 		searchBox.setResponder(this::onSearch);
 		newFolderButton = addRenderableWidget(new NewFolderButton(MARGIN + sidebarWidth - 7 - NEW_FOLDER_SIZE, PANE_Y + 7,
-				() -> openNewFolder(selectedFolder)));
+				() -> openNewFolder("")));
 
 		loadNotes();
 		addTabs();
@@ -503,9 +504,7 @@ public class NoteListScreen extends Screen {
 
 	private void updateNewTooltip() {
 		if (newFolderButton != null) {
-			newFolderButton.setTooltip(Tooltip.create(selectedFolder.isEmpty()
-					? Component.translatableWithFallback("notes_md.newFolder", "New folder")
-					: Component.translatableWithFallback("notes_md.newFolderIn", "New folder in %s", selectedFolder)));
+			newFolderButton.setTooltip(Tooltip.create(Component.translatableWithFallback("notes_md.newFolder", "New folder")));
 		}
 		if (newButton != null) {
 			newButton.setTooltip(selectedFolder.isEmpty() ? null : Tooltip.create(
@@ -540,16 +539,25 @@ public class NoteListScreen extends Screen {
 		return path.substring(path.lastIndexOf('/') + 1);
 	}
 
+	/** The folder containing {@code path}, or "" for a top-level folder. */
+	private static String parentFolder(String path) {
+		int slash = path.lastIndexOf('/');
+		return slash >= 0 ? path.substring(0, slash) : "";
+	}
+
 	/** Actions of a folder, opened with a right click. The rows carry no buttons of their own. */
 	void openFolderMenu(String path, double x, double y) {
-		List<GuiDraw.PopupMenu.Item> menu = List.of(
-				menuItem("notes_md.folderNewNote", "New note", () -> {
-					onFolderSelected(path);
-					newNote();
-				}),
-				menuItem("notes_md.folderNewSubfolder", "New folder", () -> openNewFolder(path)),
-				menuItem("notes_md.rename", "Rename", () -> openRenameFolder(path)),
-				menuItem("notes_md.delete", "Delete", () -> confirmDeleteFolder(path)));
+		List<GuiDraw.PopupMenu.Item> menu = new ArrayList<>();
+		menu.add(menuItem("notes_md.folderNewNote", "New note", () -> {
+			onFolderSelected(path);
+			newNote();
+		}));
+		menu.add(menuItem("notes_md.folderNewSubfolder", "New folder", () -> openNewFolder(path)));
+		menu.add(menuItem("notes_md.rename", "Rename", () -> openRenameFolder(path)));
+		if (path.contains("/")) {
+			menu.add(menuItem("notes_md.moveToRoot", "Move to root", () -> moveFolder(path, "")));
+		}
+		menu.add(menuItem("notes_md.delete", "Delete", () -> confirmDeleteFolder(path)));
 		folderMenu = new GuiDraw.PopupMenu(font, menu, null, -1, (int) x, (int) y, 90, width, height);
 	}
 
@@ -658,41 +666,76 @@ public class NoteListScreen extends Screen {
 		}));
 	}
 
-	// Dragging a note onto a folder
+	// Dragging a note or folder onto a folder (or back to root)
 
 	void startDrag(Note note, double x, double y) {
 		if (note.getDiskPath() == null) {
 			return;
 		}
 		dragNote = note;
+		dragFolder = null;
 		dragStartX = x;
 		dragStartY = y;
 		dragging = false;
 	}
 
+	void startFolderDrag(String folderPath, double x, double y) {
+		if (folderPath == null || folderPath.isEmpty()) {
+			return;
+		}
+		dragFolder = folderPath;
+		dragNote = null;
+		dragStartX = x;
+		dragStartY = y;
+		dragging = false;
+	}
+
+	private boolean hasDragCandidate() {
+		return dragNote != null || dragFolder != null;
+	}
+
 	private void endDrag() {
 		dragNote = null;
+		dragFolder = null;
 		dragging = false;
 		dropTarget = null;
 	}
 
-	/** The folder under the dragged note, "" for the top of the tree, or null if it cannot drop here. */
+	/** The folder under the dragged item, "" for the top of the tree, or null if it cannot drop here. */
 	String dropTarget() {
 		return dropTarget;
 	}
 
+	private boolean draggedItemIsNested() {
+		if (dragNote != null) {
+			return !folderOf(dragNote).isEmpty();
+		}
+		return dragFolder != null && dragFolder.contains("/");
+	}
+
 	private String dropTargetAt(double x, double y) {
-		if (!dragging || dragNote == null) {
+		if (!dragging || !hasDragCandidate()) {
 			return null;
 		}
-		String from = folderOf(dragNote);
+		boolean onHeader = x >= MARGIN && x < MARGIN + sidebarWidth && y >= PANE_Y && y < LIST_Y;
+		if (dragNote != null) {
+			String from = folderOf(dragNote);
+			String hovered = list.folderAt(x, y);
+			if (hovered != null) {
+				return hovered.equals(from) ? null : hovered;
+			}
+			// The top of the sidebar takes a note out of its folder
+			return onHeader && !from.isEmpty() ? "" : null;
+		}
+		String parent = parentFolder(dragFolder);
 		String hovered = list.folderAt(x, y);
 		if (hovered != null) {
-			return hovered.equals(from) ? null : hovered;
+			if (isInside(hovered, dragFolder) || hovered.equals(parent)) {
+				return null;
+			}
+			return hovered;
 		}
-		// The top of the sidebar takes a note out of its folder
-		boolean onHeader = x >= MARGIN && x < MARGIN + sidebarWidth && y >= PANE_Y && y < LIST_Y;
-		return onHeader && !from.isEmpty() ? "" : null;
+		return onHeader && !parent.isEmpty() ? "" : null;
 	}
 
 	private void moveNote(Note note, String folder) {
@@ -711,6 +754,29 @@ public class NoteListScreen extends Screen {
 		NoteTreeModel.ancestorPaths(folder).forEach(collapsedFolders::remove);
 		backStack.clear();
 		scrollStack.clear();
+		refreshFromWatcher();
+	}
+
+	private void moveFolder(String fromPath, String targetParent) {
+		if (fromPath == null || fromPath.isEmpty()) {
+			return;
+		}
+		if (!targetParent.isEmpty() && isInside(targetParent, fromPath)) {
+			return;
+		}
+		String leaf = leafName(fromPath);
+		String destPath = targetParent.isEmpty() ? leaf : targetParent + "/" + leaf;
+		if (destPath.equals(fromPath)) {
+			return;
+		}
+		NoteScope scope = scopeForFolder(fromPath);
+		if (!renameFolder(scope, fromPath, destPath)) {
+			NotesToast.saveFailed(leaf);
+			return;
+		}
+		if (!targetParent.isEmpty()) {
+			NoteTreeModel.ancestorPaths(targetParent).forEach(collapsedFolders::remove);
+		}
 		refreshFromWatcher();
 	}
 
@@ -961,7 +1027,7 @@ public class NoteListScreen extends Screen {
 				return true;
 			}
 		}
-		if (dragNote != null && escape) {
+		if (hasDragCandidate() && escape) {
 			boolean wasDragging = dragging;
 			endDrag();
 			if (wasDragging) {
@@ -1007,7 +1073,7 @@ public class NoteListScreen extends Screen {
 
 	@Override
 	public boolean mouseDragged(MouseButtonEvent event, double dx, double dy) {
-		if (dragNote != null && event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
+		if (hasDragCandidate() && event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
 			if (!dragging && Math.hypot(event.x() - dragStartX, event.y() - dragStartY) >= DRAG_DISTANCE) {
 				dragging = true;
 			}
@@ -1019,14 +1085,24 @@ public class NoteListScreen extends Screen {
 	@Override
 	public boolean mouseReleased(MouseButtonEvent event) {
 		boolean handled = super.mouseReleased(event);
-		if (dragNote == null || event.button() != InputConstants.MOUSE_BUTTON_LEFT) {
+		if (!hasDragCandidate() || event.button() != InputConstants.MOUSE_BUTTON_LEFT) {
 			return handled;
 		}
 		Note note = dragNote;
-		String target = dropTargetAt(event.x(), event.y());
+		String folder = dragFolder;
+		boolean wasDragging = dragging;
+		String target = wasDragging ? dropTargetAt(event.x(), event.y()) : null;
 		endDrag();
-		if (target != null) {
-			moveNote(note, target);
+		if (wasDragging) {
+			if (target != null) {
+				if (note != null) {
+					moveNote(note, target);
+				} else if (folder != null) {
+					moveFolder(folder, target);
+				}
+			}
+		} else if (folder != null) {
+			toggleFolder(folder);
 		}
 		return true;
 	}
@@ -1108,7 +1184,7 @@ public class NoteListScreen extends Screen {
 			// The strip of open world below the panes
 			gui.centeredText(font, Component.translatable("notes_md.vaultMissing"), width / 2, height - 10, GuiDraw.TEXT_ERROR);
 		}
-		if (dragging && dragNote != null) {
+		if (dragging && hasDragCandidate()) {
 			extractDrag(gui, mouseX, mouseY);
 		}
 		if (folderMenu != null) {
@@ -1116,26 +1192,35 @@ public class NoteListScreen extends Screen {
 		}
 	}
 
-	/** The title following the mouse, and the way out of a folder while the mouse is over it. */
+	/** The label following the mouse, and the drop strip to pull a nested item back to root. */
 	private void extractDrag(GuiGraphicsExtractor gui, int mouseX, int mouseY) {
 		gui.nextStratum();
-		if (dropTarget != null && dropTarget.isEmpty()) {
+		if (draggedItemIsNested()) {
+			boolean hoveringRoot = dropTarget != null && dropTarget.isEmpty();
 			Component label = Component.translatableWithFallback("notes_md.moveToRoot", "Move to root");
 			int x = MARGIN + 4;
 			int y = PANE_Y + 29;
 			int stripWidth = sidebarWidth - 8;
 			// Solid, so that the tabs underneath do not show through
-			GuiDraw.fillPanel(gui, x, y, stripWidth, 16, 0xF0142434, GuiDraw.BORDER_FOCUS);
+			GuiDraw.fillPanel(gui, x, y, stripWidth, 16,
+					hoveringRoot ? 0xF0142434 : 0xE610161F,
+					hoveringRoot ? GuiDraw.BORDER_FOCUS : GuiDraw.BORDER_HOVER);
 			int textX = x + (stripWidth - font.width(label) - 12) / 2;
-			GuiDraw.drawFolderIcon(gui, textX, y + 4, GuiDraw.BORDER_FOCUS);
-			gui.text(font, label, textX + 12, y + 4, GuiDraw.TEXT_PRIMARY, true);
+			GuiDraw.drawFolderIcon(gui, textX, y + 4, hoveringRoot ? GuiDraw.BORDER_FOCUS : GuiDraw.TEXT_MUTED);
+			gui.text(font, label, textX + 12, y + 4, hoveringRoot ? GuiDraw.TEXT_PRIMARY : GuiDraw.TEXT_SECONDARY, true);
 		}
-		String title = GuiDraw.ellipsize(font, dragNote.getTitle(), DRAG_PILL_WIDTH - 12);
-		int pillWidth = font.width(title) + 12;
+		boolean isFolder = dragFolder != null;
+		String rawLabel = isFolder ? leafName(dragFolder) : dragNote.getTitle();
+		int iconSpace = isFolder ? 12 : 0;
+		String title = GuiDraw.ellipsize(font, rawLabel, DRAG_PILL_WIDTH - 12 - iconSpace);
+		int pillWidth = font.width(title) + 12 + iconSpace;
 		int x = Math.min(mouseX + 10, width - pillWidth - 2);
 		int y = Math.max(2, mouseY - 8);
 		GuiDraw.fillPanel(gui, x, y, pillWidth, 16, GuiDraw.PANEL_BG_DARK, GuiDraw.BORDER_FOCUS);
-		gui.text(font, title, x + 6, y + 4, GuiDraw.TEXT_PRIMARY, true);
+		if (isFolder) {
+			GuiDraw.drawFolderIcon(gui, x + 6, y + 4, GuiDraw.BORDER_FOCUS);
+		}
+		gui.text(font, title, x + 6 + iconSpace, y + 4, GuiDraw.TEXT_PRIMARY, true);
 	}
 
 	/** "Notes" and where they are kept, floating at the top left. */
