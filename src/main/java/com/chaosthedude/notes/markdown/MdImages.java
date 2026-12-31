@@ -25,8 +25,8 @@ import com.mojang.blaze3d.platform.NativeImage;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.DynamicTexture;
-import net.minecraft.resources.Identifier;
-import net.minecraft.util.Util;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.Util;
 
 /**
  * Asynchronous image loader and LRU DynamicTexture cache for Markdown images.
@@ -46,7 +46,7 @@ public final class MdImages {
 		FAILED
 	}
 
-	public record ImageEntry(Identifier textureId, int width, int height, long bytes, State state) {
+	public record ImageEntry(ResourceLocation textureId, int width, int height, long bytes, State state) {
 	}
 
 	private static final AtomicInteger NEXT_ID = new AtomicInteger(0);
@@ -152,10 +152,10 @@ public final class MdImages {
 		int w = nativeImage.getWidth();
 		int h = nativeImage.getHeight();
 		long bytes = (long) w * (long) h * 4L;
-		Identifier id = Identifier.fromNamespaceAndPath(Notes.MODID, "md_img_" + NEXT_ID.incrementAndGet());
+		ResourceLocation id = ResourceLocation.fromNamespaceAndPath(Notes.MODID, "md_img_" + NEXT_ID.incrementAndGet());
 
 		try {
-			DynamicTexture tex = new DynamicTexture(() -> id.toString(), nativeImage);
+			DynamicTexture tex = new DynamicTexture(nativeImage);
 			Minecraft.getInstance().getTextureManager().register(id, tex);
 			cache.put(key, new ImageEntry(id, w, h, bytes, State.READY));
 			totalCachedBytes += bytes;
@@ -181,7 +181,7 @@ public final class MdImages {
 		}
 	}
 
-	private static void releaseTexture(Identifier id) {
+	private static void releaseTexture(ResourceLocation id) {
 		try {
 			Minecraft mc = Minecraft.getInstance();
 			if (mc != null && mc.getTextureManager() != null) {
@@ -260,7 +260,8 @@ public final class MdImages {
 		NativeImage img = new NativeImage(dw, dh, false);
 		for (int y = 0; y < dh; y++) {
 			for (int x = 0; x < dw; x++) {
-				img.setPixel(x, y, argb.getRGB(x, y));
+				int p = argb.getRGB(x, y);
+				img.setPixelRGBA(x, y, p & 0xff00ff00 | (p & 0xff) << 16 | p >> 16 & 0xff);
 			}
 		}
 		return img;

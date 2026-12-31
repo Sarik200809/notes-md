@@ -1,7 +1,7 @@
 package com.chaosthedude.notes.gui;
 
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.network.chat.Component;
 
@@ -12,7 +12,7 @@ public class NotesButton extends Button {
 	}
 
 	@Override
-	public void extractContents(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTicks) {
+	public void renderWidget(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTicks) {
 		if (visible) {
 			Minecraft mc = Minecraft.getInstance();
 			float state = 2;
@@ -25,9 +25,9 @@ public class NotesButton extends Button {
 			final int color = (int) (255.0F * f);
 
 			guiGraphics.fill(getX(), getY(), getX() + getWidth(), getY() + getHeight(), color / 2 << 24);
-			guiGraphics.centeredText(mc.font, getMessage(), getX() + getWidth() / 2, getY() + (getHeight() - 8) / 2, 0xffffffff);
+			guiGraphics.drawCenteredString(mc.font, getMessage(), getX() + getWidth() / 2, getY() + (getHeight() - 8) / 2, 0xffffffff);
 			if (isFocused() && mc.getLastInputType().isKeyboard()) {
-				guiGraphics.outline(getX(), getY(), getWidth(), getHeight(), 0xffffffff);
+				guiGraphics.renderOutline(getX(), getY(), getWidth(), getHeight(), 0xffffffff);
 			}
 		}
 	}

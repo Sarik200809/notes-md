@@ -12,7 +12,7 @@ import com.chaosthedude.notes.note.NoteIndex;
 import com.chaosthedude.notes.note.Scope;
 import com.chaosthedude.notes.util.NotesToast;
 
-import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
@@ -77,13 +77,13 @@ public class ViewNoteScreen extends Screen {
 	}
 
 	@Override
-	public void extractRenderState(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTicks) {
-		super.extractRenderState(guiGraphics, mouseX, mouseY, partialTicks);
+	public void render(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTicks) {
+		super.render(guiGraphics, mouseX, mouseY, partialTicks);
 		String header = note.getTitle();
 		if (note.getRelativeFolder() != null && !note.getRelativeFolder().isEmpty()) {
 			header = note.getRelativeFolder() + header;
 		}
-		guiGraphics.centeredText(font, header, 130 + (width - 140) / 2, 15, 0xffffffff);
+		guiGraphics.drawCenteredString(font, header, 130 + (width - 140) / 2, 15, 0xffffffff);
 	}
 
 	@Override
@@ -117,7 +117,7 @@ public class ViewNoteScreen extends Screen {
 
 	public void onNoteDeletedExternally() {
 		if (minecraft != null) {
-			minecraft.gui.setScreen(parentScreen);
+			minecraft.setScreen(parentScreen);
 		}
 	}
 
@@ -150,7 +150,7 @@ public class ViewNoteScreen extends Screen {
 
 		// Missing target -> open a new, unsaved note in the editor. Saving it creates
 		// the file; cancelling leaves the vault untouched.
-		minecraft.gui.setScreen(EditNoteScreen.forUnsavedNote(this, Note.forMissingLink(target, note)));
+		minecraft.setScreen(EditNoteScreen.forUnsavedNote(this, Note.forMissingLink(target, note)));
 	}
 
 	private void goBack() {
@@ -170,7 +170,7 @@ public class ViewNoteScreen extends Screen {
 	private void setupButtons() {
 		editButton = addRenderableWidget(new NotesButton(10, 40, 110, 20, Component.translatable("notes.edit"), (onPress) -> {
 			if (NotesConfig.useInGameEditor || !note.tryOpenExternal()) {
-				minecraft.gui.setScreen(new EditNoteScreen(ViewNoteScreen.this.parentScreen, note));
+				minecraft.setScreen(new EditNoteScreen(ViewNoteScreen.this.parentScreen, note));
 			}
 		}));
 		deleteButton = addRenderableWidget(new NotesButton(10, 65, 110, 20, Component.translatable("notes.delete"), (onPress) -> {
@@ -179,7 +179,7 @@ public class ViewNoteScreen extends Screen {
 		pinButton = addRenderableWidget(new NotesButton(10, 90, 110, 20, isPinned() ? Component.translatable("notes.unpin") : Component.translatable("notes.pin"), (onPress) -> {
 			togglePin();
 			if (isPinned()) {
-				minecraft.gui.setScreen(null);
+				minecraft.setScreen(null);
 			}
 		}));
 		backButton = addRenderableWidget(new NotesButton(10, 125, 110, 20, Component.translatable("notes.back"), (onPress) -> {
@@ -189,7 +189,7 @@ public class ViewNoteScreen extends Screen {
 			note.openInObsidian();
 		}));
 		doneButton = addRenderableWidget(new NotesButton(10, height - 30, 110, 20, Component.translatable("gui.done"), (onPress) -> {
-			minecraft.gui.setScreen(parentScreen);
+			minecraft.setScreen(parentScreen);
 		}));
 	}
 
@@ -209,12 +209,12 @@ public class ViewNoteScreen extends Screen {
 	}
 
 	private void deleteNote() {
-		minecraft.gui.setScreen(new NotesConfirmScreen((result) -> {
+		minecraft.setScreen(new NotesConfirmScreen((result) -> {
 			if (result) {
 				note.delete();
 			}
 
-			ViewNoteScreen.this.minecraft.gui.setScreen(parentScreen);
+			ViewNoteScreen.this.minecraft.setScreen(parentScreen);
 		}, NotesConfirmScreen.deleteQuestion(note), Component.literal(note.getTitle())));
 	}
 

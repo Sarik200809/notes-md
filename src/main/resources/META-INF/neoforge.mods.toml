@@ -1,0 +1,26 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="CC-BY-NC-SA-4.0"
+issueTrackerURL="https://github.com/Sarik200809/notes-md/issues"
+[[mods]]
+modId="notes_md"
+version="${version}"
+displayName="Notes MD"
+logoFile="notes_md_icon.png"
+authors="Sarik200809, ChaosTheDude"
+displayURL="https://github.com/Sarik200809/notes-md"
+description="Clientside in-game notepad with Obsidian-flavored Markdown, Mermaid diagrams, vault sync, and a pinned HUD sidebar. Fork of Notes by ChaosTheDude."
+[[dependencies.notes_md]]
+modId="neoforge"
+type="required"
+versionRange="[21.1,)"
+side="CLIENT"
+[[dependencies.notes_md]]
+modId="minecraft"
+type="required"
+versionRange="[1.21.1,1.22)"
+side="CLIENT"
+[[dependencies.notes_md]]
+modId="notes"
+type="incompatible"
+versionRange="[0,)"

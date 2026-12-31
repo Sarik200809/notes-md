@@ -22,7 +22,7 @@ import com.chaosthedude.notes.note.Obsidian.FolderCheck;
 import com.chaosthedude.notes.note.Obsidian.FolderKind;
 import com.chaosthedude.notes.note.Scope;
 
-import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
@@ -407,7 +407,7 @@ public class NotesConfigScreen extends Screen {
 
 		NotesConfig.replaceWith(draft);
 		Notes.applyConfigChange();
-		minecraft.gui.setScreen(parent);
+		minecraft.setScreen(parent);
 	}
 
 	private void showError(Tab where, String key) {
@@ -431,10 +431,10 @@ public class NotesConfigScreen extends Screen {
 	@Override
 	public void onClose() {
 		if (draft.sameAs(saved)) {
-			minecraft.gui.setScreen(parent);
+			minecraft.setScreen(parent);
 			return;
 		}
-		minecraft.gui.setScreen(new NotesConfirmScreen(discard -> minecraft.gui.setScreen(discard ? parent : this),
+		minecraft.setScreen(new NotesConfirmScreen(discard -> minecraft.setScreen(discard ? parent : this),
 				Component.translatable("notes.confirmDiscard"), title));
 	}
 
@@ -443,7 +443,7 @@ public class NotesConfigScreen extends Screen {
 		if (ticksUntilCheck > 0 && --ticksUntilCheck == 0) {
 			checkFolders();
 		}
-		for (SettingsList.Row row : list.children()) {
+		for (SettingsList.Row row : list.rows()) {
 			if (row.control() instanceof SettingButton button) {
 				button.refresh();
 			} else if (row.control() instanceof SettingSlider slider) {
@@ -454,12 +454,12 @@ public class NotesConfigScreen extends Screen {
 	}
 
 	@Override
-	public void extractRenderState(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTicks) {
-		super.extractRenderState(guiGraphics, mouseX, mouseY, partialTicks);
+	public void render(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTicks) {
+		super.render(guiGraphics, mouseX, mouseY, partialTicks);
 		int center = 130 + (width - 140) / 2;
-		guiGraphics.centeredText(font, title, center, 15, 0xffffffff);
+		guiGraphics.drawCenteredString(font, title, center, 15, 0xffffffff);
 		if (error != null) {
-			guiGraphics.centeredText(font, error, center, 28, RED);
+			guiGraphics.drawCenteredString(font, error, center, 28, RED);
 		}
 	}
 

@@ -27,8 +27,8 @@ public class SettingButton extends NotesButton {
 	}
 
 	@Override
-	public void onPress(net.minecraft.client.input.InputWithModifiers input) {
-		super.onPress(input);
+	public void onPress() {
+		super.onPress();
 		refresh();
 	}
 

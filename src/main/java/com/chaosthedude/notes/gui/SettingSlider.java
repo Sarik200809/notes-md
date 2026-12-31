@@ -5,9 +5,9 @@ import java.util.function.DoubleConsumer;
 import java.util.function.DoubleFunction;
 
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractSliderButton;
-import net.minecraft.client.input.KeyEvent;
+import org.lwjgl.glfw.GLFW;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 
@@ -63,22 +63,21 @@ public class SettingSlider extends AbstractSliderButton {
 	}
 
 	@Override
-	public boolean keyPressed(KeyEvent event) {
-		if (canChangeValue && (event.isLeft() || event.isRight())) {
-			setValue((index() + (event.isLeft() ? -1 : 1)) / (double) (steps.length - 1));
+	public boolean keyPressed(int key, int scanCode, int modifiers) {
+		if (canChangeValue && (key == GLFW.GLFW_KEY_LEFT || key == GLFW.GLFW_KEY_RIGHT)) {
+			setValue((index() + (key == GLFW.GLFW_KEY_LEFT ? -1 : 1)) / (double) (steps.length - 1));
 			return true;
 		}
-		return super.keyPressed(event);
+		return super.keyPressed(key, scanCode, modifiers);
 	}
 
 	@Override
-	public void extractWidgetRenderState(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTicks) {
+	public void renderWidget(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTicks) {
 		int handleX = getX() + (int) (index() / (double) (steps.length - 1) * (getWidth() - 6));
 		guiGraphics.fill(getX(), getY(), getRight(), getBottom(), 0x80000000);
 		guiGraphics.fill(getX(), getY(), handleX, getBottom(), 0x40ffffff);
 		guiGraphics.fill(handleX, getY(), handleX + 6, getBottom(), active && isHoveredOrFocused() ? 0xffffffff : active ? 0xffa0a0a0 : 0xff606060);
-		guiGraphics.centeredText(Minecraft.getInstance().font, getMessage(), getX() + getWidth() / 2, getY() + 6, 0xffffffff);
-		handleCursor(guiGraphics);
+		guiGraphics.drawCenteredString(Minecraft.getInstance().font, getMessage(), getX() + getWidth() / 2, getY() + 6, 0xffffffff);
 	}
 
 	@Override

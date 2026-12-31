@@ -14,7 +14,7 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonParseException;
 
-import net.fabricmc.loader.api.FabricLoader;
+import net.neoforged.fml.loading.FMLPaths;
 
 public class NotesConfig {
 
@@ -223,7 +223,7 @@ public class NotesConfig {
 
 	public static Path getFilePath() {
 		if (configFilePath == null) {
-			configFilePath = FabricLoader.getInstance().getConfigDir().resolve(Notes.MODID + ".json");
+			configFilePath = FMLPaths.CONFIGDIR.get().resolve(Notes.MODID + ".json");
 		}
 		return configFilePath;
 	}

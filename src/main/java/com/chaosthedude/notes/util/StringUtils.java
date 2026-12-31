@@ -6,8 +6,8 @@ import net.minecraft.SharedConstants;
 import net.minecraft.client.resources.language.I18n;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.resources.Identifier;
-import net.minecraft.util.Util;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.Util;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.biome.Biome;
 
@@ -29,7 +29,7 @@ public final class StringUtils {
 	}
 
 	public static String fixBiomeName(Level level, Biome biome) {
-		final Optional<Identifier> optionalID = getKeyForBiome(level, biome);
+		final Optional<ResourceLocation> optionalID = getKeyForBiome(level, biome);
 		if (optionalID.isPresent()) {
 			final String original = I18n.get(Util.makeDescriptionId("biome", optionalID.get()));
 			String fixed = "";
@@ -49,10 +49,10 @@ public final class StringUtils {
 	}
 	
 	private static Optional<? extends Registry<Biome>> getBiomeRegistry(Level level) {
-		return level.registryAccess().lookup(Registries.BIOME);
+		return level.registryAccess().registry(Registries.BIOME);
 	}
 
-	private static Optional<Identifier> getKeyForBiome(Level level, Biome biome) {
+	private static Optional<ResourceLocation> getKeyForBiome(Level level, Biome biome) {
 		return getBiomeRegistry(level).isPresent() ? Optional.of(getBiomeRegistry(level).get().getKey(biome)) : Optional.empty();
 	}
 

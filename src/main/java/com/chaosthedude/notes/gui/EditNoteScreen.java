@@ -8,12 +8,9 @@ import com.chaosthedude.notes.util.RenderUtils;
 import com.chaosthedude.notes.util.StringUtils;
 import com.chaosthedude.notes.util.TextPreserve;
 
-import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.input.CharacterEvent;
-import net.minecraft.client.input.KeyEvent;
-import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.resources.language.I18n;
 import net.minecraft.network.chat.Component;
 
@@ -140,13 +137,13 @@ public class EditNoteScreen extends Screen {
 			return;
 		}
 		updateNoteBuffer();
-		minecraft.gui.setScreen(new NotesConfirmScreen((discard) -> {
+		minecraft.setScreen(new NotesConfirmScreen((discard) -> {
 			if (discard) {
 				closed = true;
 				discardEdits();
 				leave.run();
 			} else {
-				minecraft.gui.setScreen(this);
+				minecraft.setScreen(this);
 				// The banner may have been missed while the question was on screen
 				notifyChangedOnDisk();
 			}
@@ -193,8 +190,8 @@ public class EditNoteScreen extends Screen {
 	}
 
 	@Override
-	public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
-		boolean ret = super.mouseClicked(event, doubleClick);
+	public boolean mouseClicked(double x, double y, int button) {
+		boolean ret = super.mouseClicked(x, y, button);
 		if (setTextFieldFocused) {
 			setFocused(noteTextField);
 			setTextFieldFocused = false;
@@ -203,15 +200,15 @@ public class EditNoteScreen extends Screen {
 	}
 
 	@Override
-	public boolean keyPressed(KeyEvent event) {
-		boolean ret = super.keyPressed(event);
+	public boolean keyPressed(int key, int scanCode, int modifiers) {
+		boolean ret = super.keyPressed(key, scanCode, modifiers);
 		updateNoteBuffer();
 		return ret;
 	}
 
 	@Override
-	public boolean charTyped(CharacterEvent event) {
-		boolean ret = super.charTyped(event);
+	public boolean charTyped(char c, int modifiers) {
+		boolean ret = super.charTyped(c, modifiers);
 		updateNoteBuffer();
 		return ret;
 	}
@@ -225,7 +222,8 @@ public class EditNoteScreen extends Screen {
 	}
 
 	@Override
-	public void extractRenderState(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTicks) {
+	public void renderBackground(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTicks) {
+		super.renderBackground(guiGraphics, mouseX, mouseY, partialTicks);
 		// Drawn first so the Reload and Keep mine buttons end up on top of it
 		if (changedOnDisk) {
 			int bx = 130;
@@ -233,12 +231,16 @@ public class EditNoteScreen extends Screen {
 			int bw = width - 140;
 			int bh = 22;
 			guiGraphics.fill(bx, by, bx + bw, by + bh, 0xCC5A3B12);
-			guiGraphics.outline(bx, by, bw, bh, 0xFFFFB74D);
-			guiGraphics.text(font, Component.translatable("notes.changedOnDisk"), bx + 6, by + 7, 0xFFFFE082, true);
+			guiGraphics.renderOutline(bx, by, bw, bh, 0xFFFFB74D);
+			guiGraphics.drawString(font, Component.translatable("notes.changedOnDisk"), bx + 6, by + 7, 0xFFFFE082, true);
 		}
-		super.extractRenderState(guiGraphics, mouseX, mouseY, partialTicks);
-		guiGraphics.centeredText(font, title.getString(), width / 2 + 60, 15, 0xffffffff);
-		guiGraphics.centeredText(font, cachedSaveAsName != null ? cachedSaveAsName : "", width / 2 + 55, 65, 0xffaaaaaa);
+	}
+
+	@Override
+	public void render(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTicks) {
+		super.render(guiGraphics, mouseX, mouseY, partialTicks);
+		guiGraphics.drawCenteredString(font, title.getString(), width / 2 + 60, 15, 0xffffffff);
+		guiGraphics.drawCenteredString(font, cachedSaveAsName != null ? cachedSaveAsName : "", width / 2 + 55, 65, 0xffaaaaaa);
 	}
 
 	private void setupButtons() {
@@ -249,7 +251,7 @@ public class EditNoteScreen extends Screen {
 				NotesToast.saveFailed(note.getSaveFile().getName());
 				return;
 			}
-			minecraft.gui.setScreen(new ViewNoteScreen(parentScreen, note));
+			minecraft.setScreen(new ViewNoteScreen(parentScreen, note));
 			if (pinned) {
 				Notes.pinnedNote = note;
 			}
@@ -284,7 +286,7 @@ public class EditNoteScreen extends Screen {
 			setTextFieldFocused = true;
 		}));
 		cancelButton = addRenderableWidget(new NotesButton(10, height - 30, 110, 20, Component.translatable("gui.cancel"), (onPress) -> {
-			leaveWithoutSaving(() -> minecraft.gui.setScreen(parentScreen));
+			leaveWithoutSaving(() -> minecraft.setScreen(parentScreen));
 		}));
 
 		int rightEdge = width - 10;
@@ -297,6 +299,7 @@ public class EditNoteScreen extends Screen {
 			globalButton.setMessage(globalButtonMessage());
 			noteTitleField.setValue(note.getTitle());
 			noteTextField.setValue(note.getFilteredText());
+		noteTextField.scrollToTop();
 			untouchedTitle = noteTitleField.getValue();
 			untouchedBody = noteTextField.getValue();
 			if (previewMode) {
@@ -332,7 +335,7 @@ public class EditNoteScreen extends Screen {
 		int bodyH = height - bodyY - 10;
 		noteTextField = addRenderableWidget(new NotesTextField(font, 130, bodyY, width - 140, bodyH));
 		noteTextField.setValue(note.getFilteredText());
-		noteTextField.setScrollAmount(0);
+		noteTextField.scrollToTop();
 		if (untouchedBody == null) {
 			untouchedTitle = noteTitleField.getValue();
 			untouchedBody = noteTextField.getValue();
@@ -418,7 +421,7 @@ public class EditNoteScreen extends Screen {
 	}
 
 	private void insertChunk() {
-		noteTextField.insertText((int) minecraft.player.chunkPosition().x() + ", " + (int) minecraft.player.chunkPosition().z());
+		noteTextField.insertText((int) minecraft.player.chunkPosition().x + ", " + (int) minecraft.player.chunkPosition().z);
 		updateNoteBuffer();
 	}
 

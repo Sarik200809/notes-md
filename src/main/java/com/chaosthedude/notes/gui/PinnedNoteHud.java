@@ -19,18 +19,14 @@ import com.chaosthedude.notes.util.NoteGeometry.CornerResize;
 import com.chaosthedude.notes.util.NoteGeometry.YAnchor;
 import com.chaosthedude.notes.util.RenderUtils;
 import com.mojang.blaze3d.platform.InputConstants;
-import com.mojang.blaze3d.platform.cursor.CursorType;
-import com.mojang.blaze3d.platform.cursor.CursorTypes;
+import org.lwjgl.glfw.GLFW;
 
-import net.fabricmc.api.EnvType;
-import net.fabricmc.api.Environment;
-import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
-import net.fabricmc.fabric.api.client.screen.v1.ScreenMouseEvents;
+import net.neoforged.neoforge.client.event.ScreenEvent;
+import net.neoforged.neoforge.common.NeoForge;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.ChatScreen;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.util.Mth;
 
 /**
@@ -39,7 +35,6 @@ import net.minecraft.util.Mth;
  * the note body can be dragged to move it, and the edges or any of the four corner grips can be
  * dragged to resize it. Size and position are persisted in notes.json.
  */
-@Environment(EnvType.CLIENT)
 public final class PinnedNoteHud {
 
 	private static final int PAD = 5;
@@ -96,39 +91,50 @@ public final class PinnedNoteHud {
 	private static boolean dirtyConfig;
 
 	// Created on first use (render thread): SDL must be initialized before cursors can be created.
-	private static CursorType nwseResizeCursor;
-	private static CursorType neswResizeCursor;
+	private static final java.util.Map<Integer, Long> CURSORS = new java.util.HashMap<>();
+	private static int currentCursor;
 
-	private PinnedNoteHud() {
-	}
-
-	private static CursorType nwseResizeCursor() {
-		if (nwseResizeCursor == null) {
-			nwseResizeCursor = CursorType.createStandardCursor(SDL_SYSTEM_CURSOR_NWSE_RESIZE,
-					"notes_resize_nwse", CursorTypes.RESIZE_ALL);
+	/** Shows a standard system cursor, or the normal one for 0. */
+	private static void setCursor(int shape) {
+		if (shape == currentCursor) {
+			return;
 		}
-		return nwseResizeCursor;
-	}
-
-	private static CursorType neswResizeCursor() {
-		if (neswResizeCursor == null) {
-			neswResizeCursor = CursorType.createStandardCursor(SDL_SYSTEM_CURSOR_NESW_RESIZE,
-					"notes_resize_nesw", CursorTypes.RESIZE_ALL);
-		}
-		return neswResizeCursor;
+		currentCursor = shape;
+		long handle = shape == 0 ? 0L : CURSORS.computeIfAbsent(shape, GLFW::glfwCreateStandardCursor);
+		GLFW.glfwSetCursor(Minecraft.getInstance().getWindow().getWindow(), handle);
 	}
 
 	public static void register() {
-		ScreenEvents.AFTER_INIT.register((client, screen, scaledWidth, scaledHeight) -> {
-			if (!(screen instanceof ChatScreen)) {
-				return;
+		NeoForge.EVENT_BUS.addListener((ScreenEvent.MouseScrolled.Pre e) -> {
+			if (e.getScreen() instanceof ChatScreen screen && !onScroll(screen, e.getMouseX(), e.getMouseY(), e.getScrollDeltaX(), e.getScrollDeltaY())) {
+				e.setCanceled(true);
 			}
-			ScreenMouseEvents.allowMouseScroll(screen).register(PinnedNoteHud::onScroll);
-			ScreenMouseEvents.allowMouseClick(screen).register(PinnedNoteHud::onClick);
-			ScreenMouseEvents.allowMouseDrag(screen).register(PinnedNoteHud::onDrag);
-			ScreenMouseEvents.allowMouseRelease(screen).register(PinnedNoteHud::onRelease);
-			ScreenEvents.afterExtract(screen).register(PinnedNoteHud::afterChatExtract);
-			ScreenEvents.remove(screen).register(s -> endDrag());
+		});
+		NeoForge.EVENT_BUS.addListener((ScreenEvent.MouseButtonPressed.Pre e) -> {
+			if (e.getScreen() instanceof ChatScreen screen && !onClick(screen, new MouseButtonEvent(e.getMouseX(), e.getMouseY(), e.getButton()))) {
+				e.setCanceled(true);
+			}
+		});
+		NeoForge.EVENT_BUS.addListener((ScreenEvent.MouseDragged.Pre e) -> {
+			if (e.getScreen() instanceof ChatScreen screen && !onDrag(screen, new MouseButtonEvent(e.getMouseX(), e.getMouseY(), e.getMouseButton()), e.getDragX(), e.getDragY())) {
+				e.setCanceled(true);
+			}
+		});
+		NeoForge.EVENT_BUS.addListener((ScreenEvent.MouseButtonReleased.Pre e) -> {
+			if (e.getScreen() instanceof ChatScreen screen && !onRelease(screen, new MouseButtonEvent(e.getMouseX(), e.getMouseY(), e.getButton()))) {
+				e.setCanceled(true);
+			}
+		});
+		NeoForge.EVENT_BUS.addListener((ScreenEvent.Render.Post e) -> {
+			if (e.getScreen() instanceof ChatScreen screen) {
+				afterChatExtract(screen, e.getGuiGraphics(), e.getMouseX(), e.getMouseY(), e.getPartialTick());
+			}
+		});
+		NeoForge.EVENT_BUS.addListener((ScreenEvent.Closing e) -> {
+			if (e.getScreen() instanceof ChatScreen) {
+				endDrag();
+				setCursor(0);
+			}
 		});
 	}
 
@@ -136,7 +142,7 @@ public final class PinnedNoteHud {
 	// Rendering (called from HudMixin every frame)
 	// ---------------------------------------------------------------------
 
-	public static void render(GuiGraphicsExtractor gui, Minecraft mc) {
+	public static void render(GuiGraphics gui, Minecraft mc) {
 		visible = false;
 		Note note = Notes.pinnedNote;
 		if (note == null || !note.isValidScope()) {
@@ -195,8 +201,9 @@ public final class PinnedNoteHud {
 	}
 
 	/** Draws hover highlights, the four resize grips, and the resize cursor on top of the open chat screen. */
-	private static void afterChatExtract(Screen screen, GuiGraphicsExtractor gui, int mouseX, int mouseY, float partialTick) {
+	private static void afterChatExtract(Screen screen, GuiGraphics gui, int mouseX, int mouseY, float partialTick) {
 		if (!visible) {
+			setCursor(0);
 			return;
 		}
 		int ox1 = boxX - PAD;
@@ -210,7 +217,7 @@ public final class PinnedNoteHud {
 			hover = Drag.MOVE;
 		}
 		if (inside || hover != Drag.NONE) {
-			gui.outline(ox1, oy1, ox2 - ox1, oy2 - oy1, 0x66CBD5E1);
+			gui.renderOutline(ox1, oy1, ox2 - ox1, oy2 - oy1, 0x66CBD5E1);
 		}
 
 		int edgeX = innerEdgeX();
@@ -243,7 +250,7 @@ public final class PinnedNoteHud {
 			int sx = corner.right ? -1 : 1;
 			int sy = corner.bottom ? -1 : 1;
 			int gripColor = hover == dragForCorner(corner) ? edgeColor : 0xE2CBD5E1;
-			gui.outline(sx > 0 ? cx : cx - GRIP + 1, sy > 0 ? cy : cy - GRIP + 1, GRIP, GRIP, 0x66FFFFFF);
+			gui.renderOutline(sx > 0 ? cx : cx - GRIP + 1, sy > 0 ? cy : cy - GRIP + 1, GRIP, GRIP, 0x66FFFFFF);
 			for (int d = 2; d < GRIP; d += 2) {
 				for (int t = 0; t <= d; t += 2) {
 					int px = cx + sx * (1 + t);
@@ -254,22 +261,21 @@ public final class PinnedNoteHud {
 		}
 
 		boolean overTask = drag == Drag.NONE && taskToggleAt(mouseX, mouseY) != null;
+		int shape = switch (hover) {
+			case WIDTH -> GLFW.GLFW_RESIZE_EW_CURSOR;
+			case HEIGHT -> GLFW.GLFW_RESIZE_NS_CURSOR;
+			case CORNER_TL, CORNER_BR -> GLFW.GLFW_RESIZE_NWSE_CURSOR;
+			case CORNER_TR, CORNER_BL -> GLFW.GLFW_RESIZE_NESW_CURSOR;
+			case MOVE -> GLFW.GLFW_RESIZE_ALL_CURSOR;
+			default -> 0;
+		};
 		if (hover == Drag.DIAGRAM_SCROLLBAR || (drag == Drag.NONE && diagramScrollAt(mouseX, mouseY) != null)) {
-			gui.requestCursor(CursorTypes.RESIZE_EW);
-		} else if (overTask && !isCorner(hover) && hover != Drag.WIDTH && hover != Drag.HEIGHT) {
-			// Task checkboxes replace the body-move cursor; resize handles still take priority.
-			gui.requestCursor(CursorTypes.POINTING_HAND);
-		} else {
-			switch (hover) {
-				case WIDTH -> gui.requestCursor(CursorTypes.RESIZE_EW);
-				case HEIGHT -> gui.requestCursor(CursorTypes.RESIZE_NS);
-				case CORNER_TL, CORNER_BR -> gui.requestCursor(nwseResizeCursor());
-				case CORNER_TR, CORNER_BL -> gui.requestCursor(neswResizeCursor());
-				case MOVE -> gui.requestCursor(CursorTypes.RESIZE_ALL);
-				default -> {
-				}
-			}
+			shape = GLFW.GLFW_RESIZE_EW_CURSOR;
+		} else if (overTask) {
+			// Task checkboxes replace the body-move cursor; it also wins over resize handles.
+			shape = GLFW.GLFW_POINTING_HAND_CURSOR;
 		}
+		setCursor(shape);
 	}
 
 	// ---------------------------------------------------------------------
@@ -281,7 +287,7 @@ public final class PinnedNoteHud {
 			return true;
 		}
 		Minecraft mc = Minecraft.getInstance();
-		if (mc.hasShiftDown() && lastDoc != null) {
+		if (net.minecraft.client.gui.screens.Screen.hasShiftDown() && lastDoc != null) {
 			double docX = mouseX - boxX;
 			double docY = mouseY - boxY + PinnedNoteHud.scrollY;
 			RenderedDocument.DiagramOp diag = lastDoc.diagramAt(docX, docY);
@@ -301,12 +307,20 @@ public final class PinnedNoteHud {
 	}
 
 	private static boolean onClick(Screen screen, MouseButtonEvent event) {
-		// Minecraft 26.3 uses InputConstants.MOUSE_BUTTON_LEFT (1) for left click.
 		if (!visible || event.button() != InputConstants.MOUSE_BUTTON_LEFT) {
 			return true;
 		}
 		double mx = event.x();
 		double my = event.y();
+		HitRegion task = taskToggleAt(mx, my);
+		if (task != null) {
+			// The first line's checkbox lies under a resize corner, so checkboxes go first.
+			// Toggle the checkbox only: consume the click without starting a move drag.
+			if (Notes.pinnedNote != null) {
+				Notes.pinnedNote.toggleTaskLine(task.intValue(), task.charValue());
+			}
+			return false;
+		}
 		Drag hit = hitTest(mx, my);
 		if (hit != Drag.NONE) {
 			drag = hit;
@@ -345,14 +359,6 @@ public final class PinnedNoteHud {
 			int thumbY = boxY + (int) ((long) (boxH - thumbH) * scrollY / maxScroll);
 			dragGrabOffset = (my >= thumbY && my < thumbY + thumbH) ? my - thumbY : thumbH / 2.0;
 			applyScrollbarDrag(my);
-			return false;
-		}
-		HitRegion task = taskToggleAt(mx, my);
-		if (task != null) {
-			// Toggle the checkbox only: consume the click without starting a move drag.
-			if (Notes.pinnedNote != null) {
-				Notes.pinnedNote.toggleTaskLine(task.intValue(), task.charValue());
-			}
 			return false;
 		}
 		if (insideOuter(mx, my)) {

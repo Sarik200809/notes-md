@@ -6,7 +6,7 @@ import com.chaosthedude.notes.note.Note;
 import com.chaosthedude.notes.util.RenderUtils;
 
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.ObjectSelectionList;
 
 public class NotesList extends ObjectSelectionList<NotesListEntry> {
@@ -21,7 +21,7 @@ public class NotesList extends ObjectSelectionList<NotesListEntry> {
 	}
 
 	@Override
-	protected int scrollBarX() {
+	protected int getScrollbarPosition() {
 		return getRowLeft() + getRowWidth();
 	}
 
@@ -31,38 +31,28 @@ public class NotesList extends ObjectSelectionList<NotesListEntry> {
 	}
 
 	@Override
-	public void extractWidgetRenderState(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTicks) {
+	public void renderWidget(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTicks) {
 		enableScissor(guiGraphics);
-		extractListBackground(guiGraphics);
-		extractListItems(guiGraphics, mouseX, mouseY, partialTicks);
-		guiGraphics.disableScissor();
-		extractScrollbar(guiGraphics, mouseX, mouseY);
-	}
-
-	@Override
-	protected void extractListBackground(GuiGraphicsExtractor guiGraphics) {
 		for (int i = 0; i < getItemCount(); ++i) {
 			if (getRowBottom(i) >= getY() && getRowTop(i) <= getBottom()) {
-				NotesListEntry entry = children().get(i);
-				int fillColor = RenderUtils.getBackgroundColor(true, entry == getSelected());
-				guiGraphics.fill(getRowLeft(), getRowTop(i), getRowLeft() + getRowWidth(), getRowTop(i) + defaultEntryHeight, fillColor);
+				int fillColor = RenderUtils.getBackgroundColor(true, children().get(i) == getSelected());
+				guiGraphics.fill(getRowLeft(), getRowTop(i), getRowLeft() + getRowWidth(), getRowTop(i) + itemHeight, fillColor);
 			}
 		}
-	}
-
-	@Override
-	protected void extractSelection(GuiGraphicsExtractor guiGraphics, NotesListEntry entry, int backgroundColor) {
-		// Selection is rendered in extractListBackground()
-	}
-
-	@Override
-	protected void extractScrollbar(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY) {
-		if (scrollable()) {
-			int backgroundFillColor = RenderUtils.getBackgroundColor(false, false);
-			int scrollbarFillColor = RenderUtils.getBackgroundColor(true, true);
-			guiGraphics.fill(scrollBarX(), getY(), scrollBarX() + 6, getBottom(), backgroundFillColor);
-			guiGraphics.fill(scrollBarX(), scrollBarY(), scrollBarX() + 6, scrollBarY() + scrollerHeight(), scrollbarFillColor);
+		renderListItems(guiGraphics, mouseX, mouseY, partialTicks);
+		guiGraphics.disableScissor();
+		if (getMaxScroll() > 0) {
+			int x = getScrollbarPosition();
+			int thumb = Math.max(32, getHeight() * getHeight() / getMaxPosition());
+			int y = getY() + (int) (getScrollAmount() * (getHeight() - thumb) / getMaxScroll());
+			guiGraphics.fill(x, getY(), x + 6, getBottom(), RenderUtils.getBackgroundColor(false, false));
+			guiGraphics.fill(x, y, x + 6, y + thumb, RenderUtils.getBackgroundColor(true, true));
 		}
+	}
+
+	@Override
+	protected void renderSelection(GuiGraphics guiGraphics, int top, int width, int height, int outerColor, int innerColor) {
+		// Selection is rendered in renderWidget()
 	}
 
 	public void refreshList() {
@@ -79,7 +69,7 @@ public class NotesList extends ObjectSelectionList<NotesListEntry> {
 	}
 
 	public void refreshListPreservingScroll() {
-		double prevScroll = scrollAmount();
+		double prevScroll = getScrollAmount();
 		Path prevSelected = getSelected() != null ? getSelected().getNote().getCanonicalPath() : null;
 
 		clearEntries();
@@ -96,7 +86,7 @@ public class NotesList extends ObjectSelectionList<NotesListEntry> {
 			}
 		}
 		selectNote(reselect);
-		setScrollAmount(Math.min(prevScroll, maxScrollAmount()));
+		setScrollAmount(Math.min(prevScroll, getMaxScroll()));
 	}
 
 	public void selectNote(NotesListEntry entry) {

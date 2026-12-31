@@ -24,17 +24,27 @@ import com.chaosthedude.notes.util.FileUtils;
 import com.chaosthedude.notes.util.NotesToast;
 import com.mojang.blaze3d.platform.InputConstants;
 
-import net.fabricmc.api.ClientModInitializer;
-import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
-import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
-import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
-import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.IEventBus;
+import net.neoforged.fml.ModContainer;
+import net.neoforged.fml.common.Mod;
+import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
+import net.neoforged.neoforge.client.event.RenderGuiEvent;
+import net.neoforged.neoforge.client.gui.IConfigScreenFactory;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.GameShuttingDownEvent;
+import com.chaosthedude.notes.gui.NotesConfigScreen;
+import net.minecraft.client.gui.screens.ChatScreen;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.resources.Identifier;
 
-public class Notes implements ClientModInitializer {
+@Mod(value = Notes.MODID, dist = Dist.CLIENT)
+public class Notes {
+
+	private static boolean started;
 
 	public static final String MODID = "notes_md";
 
@@ -47,22 +57,20 @@ public class Notes implements ClientModInitializer {
 	private static String lastFolders = "";
 	private static long lastImageLoadGeneration = -1L;
 
-	@Override
-	public void onInitializeClient() {
+	public Notes(IEventBus modBus, ModContainer container) {
+		container.registerExtensionPoint(IConfigScreenFactory.class, (mod, parent) -> new NotesConfigScreen(parent));
 		NotesConfig.load();
 		lastFolders = configuredFolders();
 
-		openNotes = KeyMappingHelper.registerKeyMapping(new KeyMapping(
-				"key.openNotes",
-				InputConstants.KEY_N,
-				new KeyMapping.Category(Identifier.fromNamespaceAndPath(MODID, "keys"))));
+		openNotes = new KeyMapping("key.openNotes", InputConstants.KEY_N, "key.category.notes_md.keys");
+		modBus.addListener((RegisterKeyMappingsEvent event) -> event.register(openNotes));
 
 		PinnedNoteHud.register();
 
 		watcher = new NotesWatcher(NotesWatcher.DEFAULT_DEBOUNCE_MS, LOGGER::warn);
 		watcher.setFallbackActivePathsSupplier(Notes::collectActiveWatchedPaths);
 
-		ClientLifecycleEvents.CLIENT_STARTED.register(client -> {
+		Runnable onStarted = () -> {
 			Note.rebuildIndexOnly();
 			syncWatcherState();
 			if (NotesConfig.isFileBroken()) {
@@ -70,14 +78,14 @@ public class Notes implements ClientModInitializer {
 			} else if (Scope.isVaultMissing()) {
 				NotesToast.vaultMissing();
 			}
-		});
+		};
 
-		ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> client.execute(() -> {
+		NeoForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingIn event) -> Minecraft.getInstance().execute(() -> {
 			Note.rebuildIndexOnly();
 			syncWatcherRoots();
 		}));
 
-		ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> client.execute(() -> {
+		NeoForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut event) -> Minecraft.getInstance().execute(() -> {
 			if (pinnedNote != null && pinnedNote.getScope() != Scope.GLOBAL) {
 				pinnedNote = null;
 			}
@@ -86,9 +94,14 @@ public class Notes implements ClientModInitializer {
 		}));
 
 		lastImageLoadGeneration = MdImages.INSTANCE.getLoadGeneration();
-		ClientTickEvents.END_CLIENT_TICK.register(client -> {
+		NeoForge.EVENT_BUS.addListener((ClientTickEvent.Post event) -> {
+			Minecraft client = Minecraft.getInstance();
+			if (!started) {
+				started = true;
+				onStarted.run();
+			}
 			while (openNotes.consumeClick()) {
-				client.gui.setScreen(new SelectNoteScreen(client.gui.screen()));
+				client.setScreen(new SelectNoteScreen(client.screen));
 			}
 			long imageLoadGeneration = MdImages.INSTANCE.getLoadGeneration();
 			if (imageLoadGeneration != lastImageLoadGeneration) {
@@ -102,7 +115,14 @@ public class Notes implements ClientModInitializer {
 			drainWatcherEvents(client);
 		});
 
-		ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+		NeoForge.EVENT_BUS.addListener((RenderGuiEvent.Post event) -> {
+			Minecraft mc = Minecraft.getInstance();
+			if (!mc.options.hideGui && (mc.screen == null || mc.screen instanceof ChatScreen)) {
+				PinnedNoteHud.render(event.getGuiGraphics(), mc);
+			}
+		});
+
+		NeoForge.EVENT_BUS.addListener((GameShuttingDownEvent event) -> {
 			if (watcher != null) {
 				watcher.stop();
 			}
@@ -178,8 +198,8 @@ public class Notes implements ClientModInitializer {
 			paths.add(pinnedNote.getDiskPath());
 		}
 		Minecraft mc = Minecraft.getInstance();
-		if (mc != null && mc.gui != null) {
-			Screen screen = mc.gui.screen();
+		if (mc != null) {
+			Screen screen = mc.screen;
 			if (screen instanceof ViewNoteScreen v && v.getNote() != null && v.getNote().getCanonicalPath() != null) {
 				paths.add(v.getNote().getCanonicalPath());
 			} else if (screen instanceof EditNoteScreen e && e.getNote() != null && e.getNote().getDiskPath() != null) {
@@ -209,7 +229,7 @@ public class Notes implements ClientModInitializer {
 			if (pinnedNote != null && !isBeingEdited(pinnedNote, client)) {
 				pinnedNote.reloadFromDisk();
 			}
-			Screen screen = client.gui.screen();
+			Screen screen = client.screen;
 			if (screen instanceof ViewNoteScreen v) {
 				v.onNoteChangedExternally();
 			} else if (screen instanceof EditNoteScreen e) {
@@ -260,7 +280,7 @@ public class Notes implements ClientModInitializer {
 		if (configChanged) {
 			if (NotesConfig.reload()) {
 				needListRefresh |= applyConfigChange();
-				Screen screen = client.gui.screen();
+				Screen screen = client.screen;
 				if (screen instanceof ViewNoteScreen v) {
 					v.onNoteChangedExternally();
 				}
@@ -299,7 +319,7 @@ public class Notes implements ClientModInitializer {
 			}
 
 			// 2. Open screens
-			Screen screen = client.gui.screen();
+			Screen screen = client.screen;
 			if (screen instanceof ViewNoteScreen v && v.getNote() != null
 					&& changedPath.equals(v.getNote().getCanonicalPath())) {
 				if (change.kind() == NotesWatcher.EventKind.DELETE) {
@@ -318,17 +338,17 @@ public class Notes implements ClientModInitializer {
 			}
 		}
 
-		if (anyImageChanged && client.gui.screen() instanceof ViewNoteScreen v) {
+		if (anyImageChanged && client.screen instanceof ViewNoteScreen v) {
 			v.onNoteChangedExternally();
 		}
 
-		if (needListRefresh && client.gui.screen() instanceof SelectNoteScreen selectScreen) {
+		if (needListRefresh && client.screen instanceof SelectNoteScreen selectScreen) {
 			selectScreen.refreshNotesPreservingScroll();
 		}
 	}
 
 	private static boolean isBeingEdited(Note note, Minecraft client) {
-		Screen screen = client.gui.screen();
+		Screen screen = client.screen;
 		return (screen instanceof EditNoteScreen e && e.getNote() == note)
 				|| (screen instanceof NotesConfirmScreen c && c.getEditedNote() == note);
 	}

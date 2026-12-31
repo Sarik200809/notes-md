@@ -31,7 +31,7 @@ public final class NotesToast {
 	private static void show(Component title, Component message) {
 		Minecraft mc = Minecraft.getInstance();
 		if (mc != null && mc.gui != null) {
-			SystemToast.addOrUpdate(mc.gui.toastManager(), ID, title, message);
+			SystemToast.addOrUpdate(mc.getToasts(), ID, title, message);
 		}
 	}
 

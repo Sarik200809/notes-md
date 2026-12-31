@@ -35,7 +35,6 @@ import com.chaosthedude.notes.util.NotesToast;
 import com.chaosthedude.notes.util.RenderUtils;
 import com.chaosthedude.notes.util.StringUtils;
 import com.chaosthedude.notes.util.TextFiles;
-import com.mojang.blaze3d.Blaze3D;
 
 import net.minecraft.SharedConstants;
 import net.minecraft.client.Minecraft;
@@ -598,7 +597,7 @@ public class Note {
 		if (diskFile == null || !diskFile.isFile()) {
 			return false;
 		}
-		Blaze3D.openPath(diskFile.toPath().toAbsolutePath());
+		net.minecraft.Util.getPlatform().openPath(diskFile.toPath().toAbsolutePath());
 		return true;
 	}
 
@@ -647,7 +646,7 @@ public class Note {
 	/** Opens the note in Obsidian. Only does something for notes inside an Obsidian vault. */
 	public void openInObsidian() {
 		if (Scope.getObsidianVault(diskPath) != null) {
-			Blaze3D.openUri(Obsidian.openUri(diskPath));
+			net.minecraft.Util.getPlatform().openUri(Obsidian.openUri(diskPath));
 		}
 	}
 

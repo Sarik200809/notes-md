@@ -1,5 +1,7 @@
 # Notes MD
 
+> **This branch is the NeoForge 1.21.1 port.** The text below describes the Fabric version: on NeoForge, Fabric API and Mod Menu are not needed, and settings are under Mods → Notes MD → Config.
+
 **Notes MD is a modified fork of [Notes](https://github.com/MattCzyr/Notes) by ChaosTheDude / MattCzyr**, distributed under the [Creative Commons Attribution-NonCommercial ShareAlike 4.0 International License (CC BY-NC-SA 4.0)](https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode) — non-commercial use, attribution, and ShareAlike apply.
 
 Notes MD is a clientside Minecraft mod that provides a fully functional in-game notepad with Obsidian-flavored Markdown, Mermaid diagrams, vault sync, and a pinned HUD sidebar.

@@ -5,16 +5,17 @@ import java.util.function.Supplier;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractWidget;
-import net.minecraft.client.gui.components.ContainerObjectSelectionList;
+import net.minecraft.client.gui.components.AbstractContainerWidget;
+import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.narration.NarratableEntry;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.FormattedCharSequence;
 
 /** The scrolling part of the settings page. Every row has a name, an explanation and usually a control. */
-public class SettingsList extends ContainerObjectSelectionList<SettingsList.Row> {
+public class SettingsList extends AbstractContainerWidget {
 
 	private static final int SCROLLBAR_SPACE = 10;
 	private static final int PADDING = 6;
@@ -25,10 +26,17 @@ public class SettingsList extends ContainerObjectSelectionList<SettingsList.Row>
 
 	private final Font font;
 
+	private final List<Row> rows = new java.util.ArrayList<>();
+	private double scroll;
+	private boolean draggingBar;
+
 	public SettingsList(Minecraft minecraft, int x, int y, int width, int height) {
-		super(minecraft, width, height, y, CONTROL_HEIGHT + PADDING * 2);
+		super(x, y, width, height, Component.empty());
 		this.font = minecraft.font;
-		setX(x);
+	}
+
+	public List<Row> rows() {
+		return rows;
 	}
 
 	/** Width of a control next to the text. */
@@ -66,61 +74,113 @@ public class SettingsList extends ContainerObjectSelectionList<SettingsList.Row>
 
 	private void addRow(Row row) {
 		row.wrapText();
-		addEntry(row, row.neededHeight());
+		row.height = row.neededHeight();
+		rows.add(row);
+		layoutRows();
 	}
 
 	/** Updates explanations that depend on what has been entered. */
 	public void refresh() {
-		boolean resized = false;
-		for (Row row : children()) {
+		for (Row row : rows) {
 			row.wrapText();
-			if (row.getHeight() != row.neededHeight()) {
-				row.setHeight(row.neededHeight());
-				resized = true;
-			}
+			row.height = row.neededHeight();
 		}
-		if (resized) {
-			setScrollAmount(scrollAmount());
-		}
+		setScroll(scroll);
 	}
 
 	public void scrollTo(Row row) {
-		centerScrollOn(row);
+		setScroll(row.y - getY() + scroll - (getHeight() - row.height) / 2.0);
 	}
 
-	@Override
 	public int getRowWidth() {
 		return getWidth() - SCROLLBAR_SPACE;
 	}
 
-	@Override
-	public int getRowLeft() {
-		return getX();
+	private int contentHeight() {
+		int total = 0;
+		for (Row row : rows) {
+			total += row.height;
+		}
+		return total;
 	}
 
-	@Override
-	protected int scrollBarX() {
-		return getRight() - 6;
+	private int maxScroll() {
+		return Math.max(0, contentHeight() - getHeight());
 	}
 
-	@Override
-	protected void extractListBackground(GuiGraphicsExtractor guiGraphics) {
-		guiGraphics.fill(getX(), getY(), getRight(), getBottom(), 0x90000000);
+	private void setScroll(double amount) {
+		scroll = Math.max(0, Math.min(amount, maxScroll()));
+		layoutRows();
 	}
 
-	@Override
-	protected void extractListSeparators(GuiGraphicsExtractor guiGraphics) {
-	}
-
-	@Override
-	protected void extractScrollbar(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY) {
-		if (scrollable()) {
-			guiGraphics.fill(scrollBarX(), getY(), getRight(), getBottom(), 0x50000000);
-			guiGraphics.fill(scrollBarX(), scrollBarY(), getRight(), scrollBarY() + scrollerHeight(), 0xb0ffffff);
+	private void layoutRows() {
+		int y = getY() - (int) scroll;
+		for (Row row : rows) {
+			row.y = y;
+			y += row.height;
 		}
 	}
 
-	public final class Row extends ContainerObjectSelectionList.Entry<Row> {
+	@Override
+	public List<? extends GuiEventListener> children() {
+		return rows;
+	}
+
+	@Override
+	protected void renderWidget(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
+		guiGraphics.fill(getX(), getY(), getRight(), getBottom(), 0x90000000);
+		guiGraphics.enableScissor(getX(), getY(), getRight(), getBottom());
+		for (Row row : rows) {
+			if (row.y + row.height >= getY() && row.y <= getBottom()) {
+				row.draw(guiGraphics, mouseX, mouseY, partialTick);
+			}
+		}
+		guiGraphics.disableScissor();
+		if (maxScroll() > 0) {
+			int x = getRight() - 6;
+			int thumb = Math.max(32, getHeight() * getHeight() / contentHeight());
+			int y = getY() + (int) (scroll * (getHeight() - thumb) / maxScroll());
+			guiGraphics.fill(x, getY(), getRight(), getBottom(), 0x50000000);
+			guiGraphics.fill(x, y, getRight(), y + thumb, 0xb0ffffff);
+		}
+	}
+
+	@Override
+	public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+		if (!isMouseOver(mouseX, mouseY)) {
+			return false;
+		}
+		setScroll(scroll - scrollY * 20);
+		return true;
+	}
+
+	@Override
+	public boolean mouseClicked(double mouseX, double mouseY, int button) {
+		if (!isMouseOver(mouseX, mouseY)) {
+			return false;
+		}
+		draggingBar = maxScroll() > 0 && mouseX >= getRight() - 6;
+		return draggingBar || super.mouseClicked(mouseX, mouseY, button);
+	}
+
+	@Override
+	public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
+		if (draggingBar) {
+			int thumb = Math.max(32, getHeight() * getHeight() / contentHeight());
+			setScroll(scroll + dragY * maxScroll() / Math.max(1, getHeight() - thumb));
+			return true;
+		}
+		return super.mouseDragged(mouseX, mouseY, button, dragX, dragY);
+	}
+
+	@Override
+	protected void updateWidgetNarration(NarrationElementOutput output) {
+		if (getFocused() instanceof Row row && row.getFocused() instanceof AbstractWidget widget) {
+			widget.updateNarration(output);
+		}
+	}
+
+	public final class Row implements net.minecraft.client.gui.components.events.ContainerEventHandler {
 
 		private final Supplier<Component> label;
 		private final Supplier<Component> description;
@@ -128,6 +188,11 @@ public class SettingsList extends ContainerObjectSelectionList<SettingsList.Row>
 		private final boolean wide;
 		private List<FormattedCharSequence> labelLines = List.of();
 		private List<FormattedCharSequence> descriptionLines = List.of();
+
+		private int y;
+		private int height;
+		private GuiEventListener focused;
+		private boolean dragging;
 
 		private Row(Supplier<Component> label, Supplier<Component> description, AbstractWidget control, boolean wide) {
 			this.label = label;
@@ -165,24 +230,23 @@ public class SettingsList extends ContainerObjectSelectionList<SettingsList.Row>
 			return (wide ? textHeight() + 2 + CONTROL_HEIGHT : Math.max(textHeight(), CONTROL_HEIGHT)) + PADDING * 2;
 		}
 
-		@Override
-		public void extractContent(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, boolean isHovering, float partialTick) {
-			int x = getX() + PADDING;
-			int y = getY() + PADDING + 1;
+		private void draw(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
+			int x = SettingsList.this.getX() + PADDING;
+			int y = this.y + PADDING + 1;
 			// Headings stand out from the settings below them
 			int labelColor = description == null ? 0xffffe082 : TEXT_COLOR;
 			for (FormattedCharSequence line : labelLines) {
-				guiGraphics.text(font, line, x, y, labelColor, true);
+				guiGraphics.drawString(font, line, x, y, labelColor, true);
 				y += LINE_HEIGHT;
 			}
 			for (FormattedCharSequence line : descriptionLines) {
-				guiGraphics.text(font, line, x, y, DESCRIPTION_COLOR, true);
+				guiGraphics.drawString(font, line, x, y, DESCRIPTION_COLOR, true);
 				y += LINE_HEIGHT;
 			}
 			if (control != null) {
 				control.setX(wide ? x : x + wideControlWidth() - control.getWidth());
-				control.setY(wide ? y + 1 : getY() + PADDING);
-				control.extractRenderState(guiGraphics, mouseX, mouseY, partialTick);
+				control.setY(wide ? y + 1 : this.y + PADDING);
+				control.render(guiGraphics, mouseX, mouseY, partialTick);
 			}
 		}
 
@@ -192,8 +256,29 @@ public class SettingsList extends ContainerObjectSelectionList<SettingsList.Row>
 		}
 
 		@Override
-		public List<? extends NarratableEntry> narratables() {
-			return control != null ? List.of(control) : List.of();
+		public boolean isDragging() {
+			return dragging;
+		}
+
+		@Override
+		public void setDragging(boolean dragging) {
+			this.dragging = dragging;
+		}
+
+		@Override
+		public GuiEventListener getFocused() {
+			return focused;
+		}
+
+		@Override
+		public void setFocused(GuiEventListener listener) {
+			if (focused != null && focused != listener) {
+				focused.setFocused(false);
+			}
+			if (listener != null) {
+				listener.setFocused(true);
+			}
+			focused = listener;
 		}
 
 	}

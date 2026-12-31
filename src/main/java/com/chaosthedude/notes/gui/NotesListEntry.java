@@ -6,9 +6,8 @@ import com.chaosthedude.notes.note.Note;
 import com.chaosthedude.notes.util.NotesToast;
 
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.ObjectSelectionList;
-import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
@@ -22,6 +21,7 @@ public class NotesListEntry extends ObjectSelectionList.Entry<NotesListEntry> {
 	private final NotesList notesList;
 	private final Component cachedHeader;
 	private boolean cachedHeaderPinned;
+	private long lastClick;
 
 	public NotesListEntry(NotesList notesList, Note note) {
 		this.notesList = notesList;
@@ -49,17 +49,20 @@ public class NotesListEntry extends ObjectSelectionList.Entry<NotesListEntry> {
 	}
 
 	@Override
-	public void extractContent(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, boolean isHovering, float partialTick) {
+	public void render(GuiGraphics guiGraphics, int index, int top, int left, int width, int height, int mouseX, int mouseY, boolean isHovering, float partialTick) {
 		boolean nowPinned = note.isPinned();
 		Component header = (nowPinned == cachedHeaderPinned) ? cachedHeader : buildHeaderComponent(note, nowPinned);
 
-		guiGraphics.text(mc.font, header, getX() + 5, getY() + 5, 0xffffffff);
-		guiGraphics.text(mc.font, note.getPreview(notesList.getRowWidth() - 10), getX() + 5, getY() + 5 + (mc.font.lineHeight + 2), 0xff808080);
-		guiGraphics.text(mc.font, note.getLastModifiedString(), getX() + 5, getY() + 5 + ((mc.font.lineHeight + 2) * 2), 0xff808080);
+		guiGraphics.drawString(mc.font, header, left + 5, top + 5, 0xffffffff);
+		guiGraphics.drawString(mc.font, note.getPreview(notesList.getRowWidth() - 10), left + 5, top + 5 + (mc.font.lineHeight + 2), 0xff808080);
+		guiGraphics.drawString(mc.font, note.getLastModifiedString(), left + 5, top + 5 + ((mc.font.lineHeight + 2) * 2), 0xff808080);
 	}
 
 	@Override
-	public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+	public boolean mouseClicked(double mouseX, double mouseY, int button) {
+		long now = System.currentTimeMillis();
+		boolean doubleClick = now - lastClick < 250;
+		lastClick = now;
 		notesList.selectNote(this);
 		if (doubleClick) {
 			loadNote();
@@ -70,7 +73,7 @@ public class NotesListEntry extends ObjectSelectionList.Entry<NotesListEntry> {
 	public void editNote() {
 		note.ensureLoaded();
 		if (NotesConfig.useInGameEditor || !note.tryOpenExternal()) {
-			mc.gui.setScreen(new EditNoteScreen(parentScreen, note));
+			mc.setScreen(new EditNoteScreen(parentScreen, note));
 		}
 	}
 
@@ -85,7 +88,7 @@ public class NotesListEntry extends ObjectSelectionList.Entry<NotesListEntry> {
 		note.ensureLoaded();
 		mc.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK, 1.0F));
 		if (NotesConfig.useInGameViewer || !note.tryOpenExternal()) {
-			mc.gui.setScreen(new ViewNoteScreen(parentScreen, note));
+			mc.setScreen(new ViewNoteScreen(parentScreen, note));
 		}
 	}
 
@@ -95,7 +98,7 @@ public class NotesListEntry extends ObjectSelectionList.Entry<NotesListEntry> {
 		} else {
 			note.ensureLoaded();
 			Notes.pinnedNote = note;
-			mc.gui.setScreen(null);
+			mc.setScreen(null);
 		}
 	}
 
@@ -108,12 +111,12 @@ public class NotesListEntry extends ObjectSelectionList.Entry<NotesListEntry> {
 	}
 
 	public void deleteNote() {
-		mc.gui.setScreen(new NotesConfirmScreen((result) -> {
+		mc.setScreen(new NotesConfirmScreen((result) -> {
 			if (result) {
 				note.delete();
 			}
 
-			NotesListEntry.this.mc.gui.setScreen(NotesListEntry.this.parentScreen);
+			NotesListEntry.this.mc.setScreen(NotesListEntry.this.parentScreen);
 		}, NotesConfirmScreen.deleteQuestion(note), Component.literal(note.getTitle())));
 	}
 

@@ -2,7 +2,7 @@ package com.chaosthedude.notes.gui;
 
 import com.chaosthedude.notes.note.Scope;
 
-import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.resources.language.I18n;
 import net.minecraft.network.chat.Component;
@@ -34,11 +34,11 @@ public class SelectNoteScreen extends Screen {
 	}
 
 	@Override
-	public void extractRenderState(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTicks) {
-		super.extractRenderState(guiGraphics, mouseX, mouseY, partialTicks);
-		guiGraphics.centeredText(font, I18n.get("notes.selectNote"), 130 + ((width - 140) / 2), 15, 0xffffffff);
+	public void render(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTicks) {
+		super.render(guiGraphics, mouseX, mouseY, partialTicks);
+		guiGraphics.drawCenteredString(font, I18n.get("notes.selectNote"), 130 + ((width - 140) / 2), 15, 0xffffffff);
 		if (vaultMissing) {
-			guiGraphics.centeredText(font, Component.translatable("notes.vaultMissing"), 130 + ((width - 140) / 2), 27, 0xffff7070);
+			guiGraphics.drawCenteredString(font, Component.translatable("notes.vaultMissing"), 130 + ((width - 140) / 2), 27, 0xffff7070);
 		}
 	}
 
@@ -70,7 +70,7 @@ public class SelectNoteScreen extends Screen {
 		int firstY = compact ? 64 : 75;
 		int step = compact ? 24 : 25;
 		newButton = addRenderableWidget(new NotesButton(10, 40, 110, 20, Component.translatable("notes.new"), (onPress) -> {
-			minecraft.gui.setScreen(new EditNoteScreen(SelectNoteScreen.this, null));
+			minecraft.setScreen(new EditNoteScreen(SelectNoteScreen.this, null));
 		}));
 		viewButton = addRenderableWidget(new NotesButton(10, firstY, 110, 20, Component.translatable("notes.view"), (onPress) -> {
 			NotesListEntry notesEntry = SelectNoteScreen.this.selectionList.getSelected();
@@ -102,10 +102,10 @@ public class SelectNoteScreen extends Screen {
 			}
 		}));
 		settingsButton = addRenderableWidget(new NotesButton(10, height - 55, 110, 20, Component.translatable("notes.settings"), (onPress) -> {
-			minecraft.gui.setScreen(new NotesConfigScreen(SelectNoteScreen.this));
+			minecraft.setScreen(new NotesConfigScreen(SelectNoteScreen.this));
 		}));
 		cancelButton = addRenderableWidget(new NotesButton(10, height - 30, 110, 20, Component.translatable("gui.cancel"), (onPress) -> {
-			minecraft.gui.setScreen(prevScreen);
+			minecraft.setScreen(prevScreen);
 		}));
 
 		viewButton.active = false;

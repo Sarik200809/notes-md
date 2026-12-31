@@ -19,24 +19,23 @@ import com.mojang.blaze3d.platform.InputConstants;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.gui.components.AbstractScrollArea;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.client.gui.screens.ConfirmLinkScreen;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.network.chat.Component;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.util.Mth;
-import net.minecraft.util.Util;
+import net.minecraft.Util;
 
 /**
  * Scrollable Markdown viewport extending AbstractScrollArea.
  * Handles scissor clipping, scrollbar, hit-testing (links, wikilinks, tasks, folds, footnotes),
  * tooltips, horizontal Shift+wheel scrolling for wide Mermaid diagrams, and scrollToAnchor.
  */
-public class MarkdownView extends AbstractScrollArea {
+public class MarkdownView extends AbstractWidget {
 
 	private static final int PADDING = 8;
 
@@ -68,7 +67,7 @@ public class MarkdownView extends AbstractScrollArea {
 	private WikiLinkHandler wikiLinkHandler;
 
 	public MarkdownView(Minecraft mc, Screen ownerScreen, int x, int y, int width, int height) {
-		super(x, y, width, height, Component.empty(), AbstractScrollArea.defaultSettings(14));
+		super(x, y, width, height, Component.empty());
 		this.mc = mc;
 		this.font = mc.font;
 		this.ownerScreen = ownerScreen;
@@ -180,19 +179,53 @@ public class MarkdownView extends AbstractScrollArea {
 		refreshScrollAmount();
 	}
 
+	private double scrollAmount;
+	private boolean draggingScrollbar;
+
+	public double scrollAmount() {
+		return scrollAmount;
+	}
+
+	public void setScrollAmount(double amount) {
+		scrollAmount = Mth.clamp(amount, 0.0, maxScrollAmount());
+	}
+
+	private void refreshScrollAmount() {
+		setScrollAmount(scrollAmount);
+	}
+
+	private int maxScrollAmount() {
+		return Math.max(0, contentHeight() - getHeight());
+	}
+
+	private boolean scrollable() {
+		return maxScrollAmount() > 0;
+	}
+
+	private int scrollerHeight() {
+		return Mth.clamp(getHeight() * getHeight() / Math.max(1, contentHeight()), Math.min(32, getHeight()), getHeight());
+	}
+
+	private int scrollBarY() {
+		return getY() + (scrollable() ? (int) (scrollAmount * (getHeight() - scrollerHeight()) / maxScrollAmount()) : 0);
+	}
+
 	@Override
+	protected void updateWidgetNarration(NarrationElementOutput output) {
+		defaultButtonNarrationText(output);
+	}
+
 	protected int contentHeight() {
 		ensureLayout();
 		return cachedDoc.contentHeight() + PADDING * 2;
 	}
 
-	@Override
-	protected double scrollRate() {
+	private double scrollRate() {
 		return font.lineHeight * 2.0;
 	}
 
 	@Override
-	protected void extractWidgetRenderState(GuiGraphicsExtractor gui, int mouseX, int mouseY, float partialTicks) {
+	protected void renderWidget(GuiGraphics gui, int mouseX, int mouseY, float partialTicks) {
 		ensureLayout();
 
 		int x = getX();
@@ -220,12 +253,12 @@ public class MarkdownView extends AbstractScrollArea {
 			double docY = mouseY - contentY + scrollY;
 			RenderedDocument.HitRegion hit = cachedDoc.hitTest(docX, docY);
 			if (hit != null && hit.tooltip() != null && !hit.tooltip().isEmpty()) {
-				gui.setTooltipForNextFrame(font, Component.literal(hit.tooltip()), mouseX, mouseY);
+				gui.renderTooltip(font, Component.literal(hit.tooltip()), mouseX, mouseY);
 			}
 		}
 	}
 
-	private void extractCustomScrollbar(GuiGraphicsExtractor gui) {
+	private void extractCustomScrollbar(GuiGraphics gui) {
 		if (scrollable()) {
 			int sbX = getX() + getWidth() - 6;
 			int backgroundFillColor = RenderUtils.getBackgroundColor(false, false);
@@ -236,17 +269,12 @@ public class MarkdownView extends AbstractScrollArea {
 	}
 
 	@Override
-	protected int scrollBarX() {
-		return getX() + getWidth() - 6;
-	}
-
-	@Override
 	public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
 		if (!isMouseOver(mouseX, mouseY)) {
 			return false;
 		}
 		ensureLayout();
-		if (mc.hasShiftDown()) {
+		if (net.minecraft.client.gui.screens.Screen.hasShiftDown()) {
 			double docX = mouseX - (getX() + PADDING);
 			double docY = mouseY - (getY() + PADDING) + scrollAmount();
 			RenderedDocument.DiagramOp diag = cachedDoc.diagramAt(docX, docY);
@@ -259,15 +287,18 @@ public class MarkdownView extends AbstractScrollArea {
 				return true;
 			}
 		}
-		return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
+		setScrollAmount(scrollAmount - scrollY * scrollRate());
+		return true;
 	}
 
 	@Override
-	public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+	public boolean mouseClicked(double mouseX, double mouseY, int button) {
+		MouseButtonEvent event = new MouseButtonEvent(mouseX, mouseY, button);
 		if (!visible || !active) {
 			return false;
 		}
-		if (updateScrolling(event)) {
+		if (scrollable() && button == InputConstants.MOUSE_BUTTON_LEFT && mouseX >= getX() + getWidth() - 6 && mouseX < getX() + getWidth() && mouseY >= getY() && mouseY < getY() + getHeight()) {
+			draggingScrollbar = true;
 			return true;
 		}
 		double mx = event.x();
@@ -290,25 +321,30 @@ public class MarkdownView extends AbstractScrollArea {
 				return true;
 			}
 		}
-		return super.mouseClicked(event, doubleClick);
+		return false;
 	}
 
 	@Override
-	public boolean mouseDragged(MouseButtonEvent event, double dx, double dy) {
+	public boolean mouseDragged(double mouseX, double mouseY, int button, double dx, double dy) {
+		if (draggingScrollbar) {
+			setScrollAmount(scrollAmount + dy * maxScrollAmount() / Math.max(1, getHeight() - scrollerHeight()));
+			return true;
+		}
 		if (draggingDiagramBar != null) {
 			DiagramScrollbar bar = draggingDiagramBar;
 			diagramScrollX.put(draggingDiagramId, NoteGeometry.scrollFromDrag(
-					event.x(), draggingGrabOffset, bar.trackX(), bar.trackWidth(), bar.thumbWidth(), bar.maxScroll()));
+					mouseX, draggingGrabOffset, bar.trackX(), bar.trackWidth(), bar.thumbWidth(), bar.maxScroll()));
 			return true;
 		}
-		return super.mouseDragged(event, dx, dy);
+		return false;
 	}
 
 	@Override
-	public void onRelease(MouseButtonEvent event) {
+	public void onRelease(double mouseX, double mouseY) {
+		draggingScrollbar = false;
 		draggingDiagramBar = null;
 		draggingDiagramId = -1;
-		super.onRelease(event);
+		super.onRelease(mouseX, mouseY);
 	}
 
 	private record DiagramScrollTarget(int id, DiagramScrollbar bar) {
@@ -377,11 +413,6 @@ public class MarkdownView extends AbstractScrollArea {
 				setScrollAmount(maxScrollAmount());
 			}
 		}
-	}
-
-	@Override
-	protected void updateWidgetNarration(NarrationElementOutput output) {
-		defaultButtonNarrationText(output);
 	}
 
 }
